@@ -2,7 +2,7 @@
 // ANIME WARLORDS — State, Gacha & Mechanics
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, GACHA_COSTS } from './data.js?v=27';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, GACHA_COSTS } from './data.js?v=35';
 
 const SAVE_KEY = 'anime_warlords_save_v1';
 const ENERGY_REGEN_SECONDS = 25; // Fast & fun regen (1 energy every 25s)
@@ -30,6 +30,8 @@ export function createInitialState() {
     clearedStages: [], // array of stage ids
     maxUnlockedStage: 1,
     dailyBonusClaimedDate: null,
+    energyRefillsToday: 0,
+    energyRefillDate: null,
   };
 }
 
@@ -284,6 +286,39 @@ export function runQuickQuest(state, questId) {
   const leveledUp = grantXp(state, q.xp);
   saveState(state);
   return { ok: true, quest: q, leveledUp };
+}
+
+export const ENERGY_REFILL_COSTS = [800, 2000, 5000, 10000];
+
+export function getEnergyRefillInfo(state) {
+  const today = new Date().toISOString().slice(0, 10);
+  if (state.energyRefillDate !== today) {
+    state.energyRefillDate = today;
+    state.energyRefillsToday = 0;
+  }
+  const used = state.energyRefillsToday || 0;
+  const max = ENERGY_REFILL_COSTS.length;
+  const cost = used < max ? ENERGY_REFILL_COSTS[used] : null;
+  return { used, max, cost, canRefillMore: used < max };
+}
+
+export function refillEnergyWithGold(state) {
+  const info = getEnergyRefillInfo(state);
+  if (state.energy >= state.maxEnergy) {
+    return { ok: false, reason: 'Sua energia já está cheia!' };
+  }
+  if (!info.canRefillMore) {
+    return { ok: false, reason: 'Limite de 4 recargas diárias atingido! Volte amanhã.' };
+  }
+  if (state.gold < info.cost) {
+    return { ok: false, reason: `Ouro insuficiente! Precisa de ${info.cost.toLocaleString('pt-BR')}G.` };
+  }
+  state.gold -= info.cost;
+  state.energy = state.maxEnergy;
+  state.lastEnergyTick = Date.now();
+  state.energyRefillsToday = info.used + 1;
+  saveState(state);
+  return { ok: true, cost: info.cost, used: state.energyRefillsToday, max: info.max };
 }
 
 export function claimDailyGift(state) {

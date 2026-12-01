@@ -580,10 +580,10 @@ export const STAGES = [
 ];
 
 export const QUICK_QUESTS = [
-  { id: 'q1', name: 'Patrulha na Vila',      energyCost: 3,  gold: 350,  gems: 15, xp: 25,  minLevel: 1 },
-  { id: 'q2', name: 'Escoltar Caravana',     energyCost: 6,  gold: 900,  gems: 35, xp: 65,  minLevel: 2 },
-  { id: 'q3', name: 'Caçada na Floresta',    energyCost: 10, gold: 2200, gems: 70, xp: 140, minLevel: 4 },
-  { id: 'q4', name: 'Expedição ao Abismo',   energyCost: 15, gold: 5200, gems: 130, xp: 290, minLevel: 7 },
+  { id: 'q1', name: 'Patrulha na Vila',      energyCost: 3,  gold: 220,  gems: 5,  xp: 15,  minLevel: 1 },
+  { id: 'q2', name: 'Escoltar Caravana',     energyCost: 6,  gold: 520,  gems: 10, xp: 35,  minLevel: 2 },
+  { id: 'q3', name: 'Caçada na Floresta',    energyCost: 10, gold: 1100, gems: 18, xp: 70,  minLevel: 4 },
+  { id: 'q4', name: 'Expedição ao Abismo',   energyCost: 15, gold: 2200, gems: 28, xp: 130, minLevel: 7 },
 ];
 
 export const GACHA_COSTS = {

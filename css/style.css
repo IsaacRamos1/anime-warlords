@@ -216,6 +216,26 @@ h1, h2, h3, .featured-name, .art-lightbox-caption h3, .gacha-hero-banner h3 {
 .energy-pill small { color: #94a3b8; font-size: 10px; }
 .power-pill strong { color: #fb923c; }
 
+.energy-add-btn {
+  margin-left: auto;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 1px solid #fde047;
+  background: linear-gradient(180deg, #facc15, #ca8a04);
+  color: #1c1917;
+  font-size: 14px;
+  font-weight: 900;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.energy-add-btn:active { transform: scale(0.92); }
+
 .icon-mini-btn {
   background: #1e293b;
   border: 1px solid #475569;

@@ -2,6 +2,16 @@
 
 Todas as mudanças notáveis do projeto seguem [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [v1.2.0] — 2026-12-01
+### Adicionado
+- **Prédios / Renda Passiva (desbloqueia no Nível 5):** Mina de Ouro, Taverna da Guilda e Santuário de Cristais acumulando Ouro e Diamantes por até 12h offline, com coleta em 1 clique.
+- **Metas Dinâmicas por Etapas (`Missões → Metas`):** 6 objetivos escaláveis (Invocações, Batalhas, Nível, Fusões, Prédios e Coleção) que aumentam meta e recompensa automaticamente a cada etapa concluída.
+- **Revelação por Voz 6★ no Gacha:** ao tirar uma 6★ Mítica, entra um card de suspense com a legenda enquanto a voz em japonês toca primeiro, revelando a carta no Spotlight 0,5s após o término do áudio.
+- **Filtros na Coleção:** filtro rápido por Elemento e por Estrelas (1★–6★).
+- **Diagrama visual SVG das Vantagens Elementais** nas Opções.
+### Melhorado
+- **Pop-ups (toasts) sem acúmulo:** novos avisos substituem o anterior em vez de empilhar na tela.
+
 ## [v1.1.1] — 2026-12-01
 ### Adicionado
 - **Asset Bundle (`assets/bundle.pak`) + Carregador em memória (`js/assets.js`):** todas as imagens e vozes empacotadas em um único arquivo binário ofuscado (`3,51 MB`) com tela de carregamento inicial, mantendo as pastas `assets/images/` e `assets/voices/` protegidas fora do GitHub enquanto o GitHub Pages carrega 100% dos recursos.

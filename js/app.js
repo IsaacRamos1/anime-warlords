@@ -2,22 +2,27 @@
 // ANIME WARLORDS — UI & Screen Controller
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, GACHA_COSTS } from './data.js?v=35';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=37';
 import {
   loadState, saveState, resetSave, xpForNextLevel, tickEnergy,
   getCharStats, getLevelUpCost, getTeamPower, getElementMultiplier,
   performGacha, levelUpChar, awakenChar, toggleTeamMember,
   autoOptimizeTeam, runQuickQuest, claimDailyGift, completeStageVictory,
-  ENERGY_REFILL_COSTS, getEnergyRefillInfo, refillEnergyWithGold
-} from './game.js?v=35';
+  ENERGY_REFILL_COSTS, getEnergyRefillInfo, refillEnergyWithGold,
+  getBuildingUpgradeCost, getPendingBuildingIncome, collectBuildingIncome, upgradeBuilding,
+  getAchievementState, countClaimableAchievements, claimAchievement
+} from './game.js?v=37';
 import { sfx } from './sfx.js?v=33';
-import { ICONS, elIcon } from './icons.js?v=11';
+import { ICONS, elIcon } from './icons.js?v=36';
 import { loadAssetBundle, hydrateGameAssets } from './assets.js?v=33';
 
 let state = loadState();
 let currentTab = 'home';
 let gachaMode = 'gem'; // 'gem' | 'gold'
 let activeChapter = 1;
+let questsSubTab = 'quests'; // 'quests' | 'buildings' | 'achievements'
+let filterElement = 'all';
+let filterRarity = 0; // 0 = all, 1..6
 let battleSpeed = 1;   // 1 or 2
 let battleActive = false;
 let slideshowTimer = null;
@@ -32,12 +37,19 @@ const starsStr = n => '★'.repeat(n);
 const faceStyle = (c, zoom = 1.38) => `--face-pos:${c.facePos || '50% 20%'};--face-zoom:${zoom};`;
 const titleWithArticle = c => `, ${c.article || 'a'} ${c.title}`;
 
+let toastTimer = null;
+
 function showToast(msg) {
+  if (toastTimer) clearTimeout(toastTimer);
+  toastRoot.innerHTML = '';
   const el = document.createElement('div');
   el.className = 'toast';
   el.textContent = msg;
   toastRoot.appendChild(el);
-  setTimeout(() => el.remove(), 2500);
+  toastTimer = setTimeout(() => {
+    el.remove();
+    toastTimer = null;
+  }, 2400);
 }
 
 function updateHUD() {
@@ -54,6 +66,23 @@ function updateHUD() {
   document.getElementById('hud-energy-timer').textContent =
     state.energy < state.maxEnergy ? `(+1 em ${secondsToNext}s)` : 'CHEIA';
   document.getElementById('hud-power').textContent = fmt(getTeamPower(state));
+
+  // Notification dot on Missões nav tab if any achievement is claimable or buildings have loot
+  const questsNavBtn = document.querySelector('.nav-btn[data-tab="quests"]');
+  if (questsNavBtn) {
+    const claimableCount = countClaimableAchievements(state);
+    const pending = getPendingBuildingIncome(state);
+    const buildingsUnlocked = (state.level || 1) >= BUILDINGS_UNLOCK_LEVEL;
+    const hasAlert = claimableCount > 0 || (buildingsUnlocked && (pending.gold >= 50 || pending.gems >= 1));
+    let dot = questsNavBtn.querySelector('.nav-dot');
+    if (hasAlert && !dot) {
+      dot = document.createElement('span');
+      dot.className = 'nav-dot';
+      questsNavBtn.appendChild(dot);
+    } else if (!hasAlert && dot) {
+      dot.remove();
+    }
+  }
 }
 
 function stopHomeSlideshow() {
@@ -395,18 +424,82 @@ function openOptionsModal() {
     <div class="modal-box">
       <button class="modal-close" id="close-opt">✕</button>
       <h3 style="color:#fde047;margin-bottom:8px;">${ICONS.gear} Opções &amp; Vantagens Elementais</h3>
-      <div style="background:#0f172a;border-radius:12px;padding:10px;font-size:12px;line-height:1.8;margin-bottom:12px;">
-        <div>${ICONS.fire} <strong>Fogo</strong> vence ${ICONS.nature} <strong>Natureza</strong> (+35% dano)</div>
-        <div>${ICONS.nature} <strong>Natureza</strong> vence ${ICONS.water} <strong>Água</strong> (+35% dano)</div>
-        <div>${ICONS.water} <strong>Água</strong> vence ${ICONS.fire} <strong>Fogo</strong> (+35% dano)</div>
-        <div>${ICONS.light} <strong>Luz</strong> e ${ICONS.dark} <strong>Trevas</strong> dão +35% um no outro!</div>
+      <div style="background:#0f172a;border:1px solid #334155;border-radius:12px;padding:10px 8px;margin-bottom:12px;">
+        <svg viewBox="0 0 340 165" style="width:100%;height:auto;display:block;" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <marker id="arrFire" markerWidth="7" markerHeight="7" refX="5.5" refY="3.5" orient="auto">
+              <polygon points="0 0, 7 3.5, 0 7" fill="#ff5e4d"/>
+            </marker>
+            <marker id="arrNat" markerWidth="7" markerHeight="7" refX="5.5" refY="3.5" orient="auto">
+              <polygon points="0 0, 7 3.5, 0 7" fill="#4ade80"/>
+            </marker>
+            <marker id="arrWat" markerWidth="7" markerHeight="7" refX="5.5" refY="3.5" orient="auto">
+              <polygon points="0 0, 7 3.5, 0 7" fill="#38bdf8"/>
+            </marker>
+            <marker id="arrDual" markerWidth="7" markerHeight="7" refX="5.5" refY="3.5" orient="auto">
+              <polygon points="0 0, 7 3.5, 0 7" fill="#e2e8f0"/>
+            </marker>
+          </defs>
+
+          <!-- Triangle Arrows (+35%) -->
+          <!-- Fire -> Nature -->
+          <path d="M126,46 Q158,64 166,101" fill="none" stroke="#ff5e4d" stroke-width="2.5" marker-end="url(#arrFire)"/>
+          <!-- Nature -> Water -->
+          <path d="M142,132 Q105,144 68,132" fill="none" stroke="#4ade80" stroke-width="2.5" marker-end="url(#arrNat)"/>
+          <!-- Water -> Fire -->
+          <path d="M44,101 Q52,64 84,46" fill="none" stroke="#38bdf8" stroke-width="2.5" marker-end="url(#arrWat)"/>
+          <text x="105" y="96" text-anchor="middle" fill="#fde047" font-size="11" font-weight="900">+35%</text>
+
+          <!-- Fire Node -->
+          <g transform="translate(105,34)">
+            <circle r="24" fill="#3b1116" stroke="#ff5e4d" stroke-width="2.4"/>
+            <path d="M.5-11c.6 2.8-2 4.2-2 6.4 0 1.1.8 2 1.8 2 1.4 0 2.1-1.3 2-2.7 2 1.3 3.3 3.3 3.3 5.5 0 2.7-2.3 4.5-5.5 4.5S-5.5 3-5.5.2c0-2.9 2.2-5 4.1-7 .7-.8 1.4-2 1.9-4.2z" fill="#fb7185" stroke="#fde047" stroke-width="1"/>
+            <text y="18" text-anchor="middle" fill="#ff9d92" font-size="9.5" font-weight="800">FOGO</text>
+          </g>
+
+          <!-- Nature Node -->
+          <g transform="translate(166,125)">
+            <circle r="24" fill="#0b2e1d" stroke="#4ade80" stroke-width="2.4"/>
+            <path d="M7-10C0-10-5-6.5-5 0c0 1 .2 1.8.6 2.4C2 2.4 7-1.8 7-10z" fill="#4ade80" stroke="#bbf7d0" stroke-width="1"/>
+            <text y="18" text-anchor="middle" fill="#86efac" font-size="8.8" font-weight="800">NATUREZA</text>
+          </g>
+
+          <!-- Water Node -->
+          <g transform="translate(44,125)">
+            <circle r="24" fill="#0b253a" stroke="#38bdf8" stroke-width="2.4"/>
+            <path d="M0-11C0-11-5.5-4.5-5.5-.5a5.5 5.5 0 0011 0C5.5-4.5 0-11 0-11z" fill="#38bdf8" stroke="#bae6fd" stroke-width="1"/>
+            <text y="18" text-anchor="middle" fill="#7dd3fc" font-size="9.5" font-weight="800">ÁGUA</text>
+          </g>
+
+          <!-- Divider -->
+          <line x1="218" y1="20" x2="218" y2="148" stroke="#334155" stroke-width="1.2" stroke-dasharray="4 4"/>
+
+          <!-- Light <-> Dark Mutual -->
+          <line x1="280" y1="62" x2="280" y2="96" stroke="#e2e8f0" stroke-width="2.2" marker-end="url(#arrDual)"/>
+          <line x1="280" y1="98" x2="280" y2="64" stroke="#e2e8f0" stroke-width="2.2" marker-end="url(#arrDual)"/>
+          <text x="311" y="84" text-anchor="middle" fill="#fde047" font-size="10.5" font-weight="900">+35%</text>
+
+          <!-- Light Node -->
+          <g transform="translate(280,36)">
+            <circle r="24" fill="#332b09" stroke="#facc15" stroke-width="2.4"/>
+            <path d="M0-11l2 6.2 6.2 2-6.2 2L0 5.4-2-.8l-6.2-2 6.2-2L0-11z" fill="#fde047" stroke="#fef9c3" stroke-width="0.9"/>
+            <text y="18" text-anchor="middle" fill="#fef08a" font-size="9.5" font-weight="800">LUZ</text>
+          </g>
+
+          <!-- Dark Node -->
+          <g transform="translate(280,125)">
+            <circle r="24" fill="#25133a" stroke="#c084fc" stroke-width="2.4"/>
+            <path d="M5.5 1.5A6.5 6.5 0 01-2.3-7.2a6.8 6.8 0 107.8 8.7z" fill="#c084fc" stroke="#f3e8ff" stroke-width="1"/>
+            <text y="18" text-anchor="middle" fill="#e9d5ff" font-size="9.2" font-weight="800">TREVAS</text>
+          </g>
+        </svg>
       </div>
       <div style="font-size:12px;color:#cbd5e1;margin-bottom:10px;">
         Total de Invocações: <strong>${state.totalPulls}</strong><br/>
         Progresso salvo automaticamente no navegador.
       </div>
       <div style="background:#0f172a;border:1px solid #334155;border-radius:12px;padding:10px;font-size:11px;line-height:1.55;color:#94a3b8;margin-bottom:12px;">
-        <div style="color:#fde047;font-weight:800;margin-bottom:4px;">Anime Warlords • v1.1.1</div>
+        <div style="color:#fde047;font-weight:800;margin-bottom:4px;">Anime Warlords • v1.2.0</div>
         <div>• Projeto indie <strong>100% gratuito</strong> (sem compras com dinheiro real) • Indicação: <strong>14+</strong></div>
         <div>• Ilustrações das personagens geradas com IA (<em>Animagine XL 4.0</em> — <em>Fair AI Public License 1.0-SD</em>).</div>
         <div>• Ícones vetoriais e trilha sonora sintetizada (Web Audio API) criados para o projeto.</div>
@@ -667,6 +760,7 @@ function triggerSummon(mode, count) {
       </div>
     `;
     sp.onclick = () => {
+      sfx.stopVoice();
       sp.remove();
       if (count === 1) {
         renderScreen();
@@ -677,17 +771,65 @@ function triggerSummon(mode, count) {
     document.body.appendChild(sp);
   }
 
+  function showMythicVoiceTeaseThenSpotlight(item) {
+    const c = item.char;
+    let revealed = false;
+    let postVoiceTimer = null;
+
+    const tease = document.createElement('div');
+    tease.id = 'voice-tease-overlay';
+    tease.className = 'voice-tease-overlay';
+    tease.innerHTML = `
+      <button class="summon-skip-btn" id="btn-skip-tease">Pular ⏭</button>
+      <div class="voice-tease-card">
+        <div style="font-size:11px;font-weight:900;letter-spacing:2px;color:#fde047;margin-bottom:10px;">
+          ★★★★★★ MÍTICA
+        </div>
+        <div class="voice-tease-quote">"${c.quote}"</div>
+      </div>
+    `;
+    document.body.appendChild(tease);
+
+    const proceedToSpotlight = () => {
+      if (revealed) return;
+      revealed = true;
+      if (postVoiceTimer) clearTimeout(postVoiceTimer);
+      clearTimeout(safetyTimer);
+      tease.remove();
+      sfx.summonReveal(c.rarity);
+      showSpotlightThenSummary(item);
+    };
+
+    // Safety timeout in case audio cannot play
+    const safetyTimer = setTimeout(proceedToSpotlight, 7500);
+
+    tease.querySelector('#btn-skip-tease').onclick = e => {
+      e.stopPropagation();
+      sfx.stopVoice();
+      proceedToSpotlight();
+    };
+
+    // Play voice FIRST, then reveal the character 0.5s after audio finishes!
+    sfx.playVoice(c.voice, () => {
+      if (revealed) return;
+      postVoiceTimer = setTimeout(proceedToSpotlight, 500);
+    });
+  }
+
   function completeCinema(skipped = false) {
     if (finished) return;
     finished = true;
     cinema.remove();
-    sfx.summonReveal(maxRarity);
 
-    // Highlight best pull in full spotlight on 1x or whenever a 5★/6★ drops (unless skipped)
     const bestPull = [...res.results].sort((a, b) => b.char.rarity - a.char.rarity)[0];
-    if (!skipped && (count === 1 || bestPull.char.rarity >= 5)) {
+    if (!skipped && bestPull.char.rarity >= 6 && bestPull.char.voice) {
+      // 6★ Mythic: voice speaks first in suspense, then character reveals 0.5s after voice ends!
+      showMythicVoiceTeaseThenSpotlight(bestPull);
+    } else if (!skipped && (count === 1 || bestPull.char.rarity >= 5)) {
+      sfx.summonReveal(maxRarity);
       showSpotlightThenSummary(bestPull);
     } else {
+      sfx.summonReveal(maxRarity);
       showSummaryModal();
     }
   }
@@ -714,38 +856,61 @@ function renderCollection() {
     }
     return a.name.localeCompare(b.name);
   });
+
+  const filtered = sorted.filter(c => {
+    if (filterElement !== 'all' && c.element !== filterElement) return false;
+    if (filterRarity !== 0 && c.rarity !== filterRarity) return false;
+    return true;
+  });
+
   const ownedCount = Object.keys(state.owned).length;
 
-  const cardsHtml = sorted.map(c => {
-    const entry = state.owned[c.id];
-    const inTeam = state.team.includes(c.id);
-    if (!entry) {
+  const elPillsHtml = [
+    `<button class="filter-pill ${filterElement === 'all' ? 'active' : ''}" data-filter-el="all">Todos</button>`,
+    ...Object.values(ELEMENTS).map(el =>
+      `<button class="filter-pill ${filterElement === el.id ? 'active' : ''}" data-filter-el="${el.id}">${elIcon(el.id)} ${el.name}</button>`
+    ),
+  ].join('');
+
+  const rarPillsHtml = [
+    `<button class="filter-pill ${filterRarity === 0 ? 'active' : ''}" data-filter-rar="0">Todas ★</button>`,
+    ...[6, 5, 4, 3, 2, 1].map(r =>
+      `<button class="filter-pill ${filterRarity === r ? 'active' : ''}" data-filter-rar="${r}" style="${filterRarity === r ? '' : `color:${RARITIES[r].color};`}">${r}★</button>`
+    ),
+  ].join('');
+
+  const cardsHtml = filtered.length === 0
+    ? `<div style="grid-column:1/-1;text-align:center;padding:28px 10px;color:#94a3b8;font-size:12px;">Nenhuma personagem encontrada com esse filtro.</div>`
+    : filtered.map(c => {
+      const entry = state.owned[c.id];
+      const inTeam = state.team.includes(c.id);
+      if (!entry) {
+        return `
+          <div class="col-card-wrap" data-locked="1" style="cursor:default;">
+            <div class="col-card locked">
+              <div class="img-clip"><img class="face-focus" src="${c.img}" alt="???" style="${faceStyle(c, 1.38)}" /></div>
+              <span class="el-badge">${elIcon(c.element)}</span>
+              <div class="stars-bar">${starsStr(c.rarity)}</div>
+            </div>
+            <div class="col-card-count" style="color:#64748b;">x0</div>
+            <div class="col-card-name" style="color:#64748b;">???</div>
+          </div>
+        `;
+      }
       return `
-        <div class="col-card-wrap" data-locked="1" style="cursor:default;">
-          <div class="col-card locked">
-            <div class="img-clip"><img class="face-focus" src="${c.img}" alt="???" style="${faceStyle(c, 1.38)}" /></div>
+        <div class="col-card-wrap" data-char-id="${c.id}">
+          <div class="col-card rarity-${c.rarity}">
+            <div class="img-clip"><img class="face-focus" src="${c.img}" alt="${c.name}" style="${faceStyle(c, 1.38)}" /></div>
             <span class="el-badge">${elIcon(c.element)}</span>
+            ${inTeam ? '<span class="team-badge">TIME</span>' : ''}
+            ${entry.awake > 0 ? `<span class="awake-badge">+${entry.awake}</span>` : ''}
             <div class="stars-bar">${starsStr(c.rarity)}</div>
           </div>
-          <div class="col-card-count" style="color:#64748b;">x0</div>
-          <div class="col-card-name" style="color:#64748b;">???</div>
+          <div class="col-card-count">x${entry.count}</div>
+          <div class="col-card-name">${c.name} <small style="color:#fde047;">Lv.${entry.level}</small></div>
         </div>
       `;
-    }
-    return `
-      <div class="col-card-wrap" data-char-id="${c.id}">
-        <div class="col-card rarity-${c.rarity}">
-          <div class="img-clip"><img class="face-focus" src="${c.img}" alt="${c.name}" style="${faceStyle(c, 1.38)}" /></div>
-          <span class="el-badge">${elIcon(c.element)}</span>
-          ${inTeam ? '<span class="team-badge">TIME</span>' : ''}
-          ${entry.awake > 0 ? `<span class="awake-badge">+${entry.awake}</span>` : ''}
-          <div class="stars-bar">${starsStr(c.rarity)}</div>
-        </div>
-        <div class="col-card-count">x${entry.count}</div>
-        <div class="col-card-name">${c.name} <small style="color:#fde047;">Lv.${entry.level}</small></div>
-      </div>
-    `;
-  }).join('');
+    }).join('');
 
   screenEl.innerHTML = `
     <div class="screen-pad">
@@ -753,12 +918,30 @@ function renderCollection() {
         <h2>${ICONS.cards} Coleção (${ownedCount}/${CHARACTERS.length})</h2>
         <button class="btn btn-gold btn-sm" id="btn-col-auto">${ICONS.energy} Auto-Time</button>
       </div>
-      <div style="font-size:11px;color:#94a3b8;">
-        Toque em uma garota para <strong>Equipar no Time</strong>, <strong>Subir Nível</strong> ou <strong>Fundir Cópias (x2+)</strong>!
+
+      <div class="filter-bar">
+        <div class="filter-row">${elPillsHtml}</div>
+        <div class="filter-row">${rarPillsHtml}</div>
       </div>
+
       <div class="collection-grid">${cardsHtml}</div>
     </div>
   `;
+
+  screenEl.querySelectorAll('[data-filter-el]').forEach(btn => {
+    btn.onclick = () => {
+      filterElement = btn.dataset.filterEl;
+      sfx.click();
+      renderCollection();
+    };
+  });
+  screenEl.querySelectorAll('[data-filter-rar]').forEach(btn => {
+    btn.onclick = () => {
+      filterRarity = Number(btn.dataset.filterRar);
+      sfx.click();
+      renderCollection();
+    };
+  });
 
   document.getElementById('btn-col-auto').onclick = () => {
     autoOptimizeTeam(state);
@@ -1293,35 +1476,52 @@ function startAutoBattle(stageId) {
 }
 
 // ==========================================
-// 5. QUESTS SCREEN (Monster Warlords Style)
+// 5. QUESTS, BUILDINGS & ACHIEVEMENTS SCREEN
 // ==========================================
 function renderQuests() {
   const today = new Date().toISOString().slice(0, 10);
   const dailyAvailable = state.dailyBonusClaimedDate !== today;
+  const claimableAch = countClaimableAchievements(state);
+  const buildingsUnlocked = (state.level || 1) >= BUILDINGS_UNLOCK_LEVEL;
+  const pending = getPendingBuildingIncome(state);
+  const hasBuildingLoot = buildingsUnlocked && (pending.gold >= 1 || pending.gems >= 1);
 
-  const questsHtml = QUICK_QUESTS.map(q => {
-    const locked = state.level < q.minLevel;
-    return `
-      <div class="quest-card" style="${locked ? 'opacity:0.5;' : ''}">
-        <div class="quest-info">
-          <h3>${ICONS.scroll} ${q.name}</h3>
-          <p>${ICONS.gold} +${fmt(q.gold)}G • ${ICONS.gem} +${q.gems} • ${ICONS.star} +${q.xp} XP</p>
-          ${locked ? `<p style="color:#fb7185;">Requer Nível ${q.minLevel}</p>` : ''}
+  const subTabsHtml = `
+    <div class="sub-tabs-3">
+      <button class="sub-tab-btn ${questsSubTab === 'quests' ? 'active' : ''}" data-qtab="quests">
+        ${ICONS.scroll} Missões
+      </button>
+      <button class="sub-tab-btn ${questsSubTab === 'buildings' ? 'active' : ''}" data-qtab="buildings">
+        ${ICONS.castle} Prédios${buildingsUnlocked ? '' : ' 🔒'}
+        ${hasBuildingLoot ? '<span class="tab-count-badge">!</span>' : ''}
+      </button>
+      <button class="sub-tab-btn ${questsSubTab === 'achievements' ? 'active' : ''}" data-qtab="achievements">
+        ${ICONS.trophySm} Metas
+        ${claimableAch > 0 ? `<span class="tab-count-badge">${claimableAch}</span>` : ''}
+      </button>
+    </div>
+  `;
+
+  let bodyHtml = '';
+
+  if (questsSubTab === 'quests') {
+    const questsHtml = QUICK_QUESTS.map(q => {
+      const locked = state.level < q.minLevel;
+      return `
+        <div class="quest-card" style="${locked ? 'opacity:0.5;' : ''}">
+          <div class="quest-info">
+            <h3>${ICONS.scroll} ${q.name}</h3>
+            <p>${ICONS.gold} +${fmt(q.gold)}G • ${ICONS.gem} +${q.gems} • ${ICONS.star} +${q.xp} XP</p>
+            ${locked ? `<p style="color:#fb7185;">Requer Nível ${q.minLevel}</p>` : ''}
+          </div>
+          <button class="btn btn-gold btn-sm" data-quest-id="${q.id}" ${locked ? 'disabled' : ''}>
+            ${ICONS.energy}${q.energyCost} Fazer
+          </button>
         </div>
-        <button class="btn btn-gold btn-sm" data-quest-id="${q.id}" ${locked || state.energy < q.energyCost ? 'disabled' : ''}>
-          ${ICONS.energy}${q.energyCost} Fazer
-        </button>
-      </div>
-    `;
-  }).join('');
+      `;
+    }).join('');
 
-  screenEl.innerHTML = `
-    <div class="screen-pad">
-      <div class="section-title">
-        <h2>${ICONS.scroll} Missões Rápidas</h2>
-        <span style="font-size:11px;color:#94a3b8;">Farm rápido de Ouro e Gemas</span>
-      </div>
-
+    bodyHtml = `
       <div class="quest-card daily-chest">
         <div class="quest-info">
           <h3>${ICONS.gift} Presente Diário da Guilda</h3>
@@ -1331,14 +1531,125 @@ function renderQuests() {
           ${dailyAvailable ? 'Resgatar' : 'Recebido ✓'}
         </button>
       </div>
-
       ${questsHtml}
+    `;
+  } else if (questsSubTab === 'buildings') {
+    if (!buildingsUnlocked) {
+      bodyHtml = `
+        <div class="income-collector-card" style="text-align:center;border-color:#475569;padding:24px 16px;">
+          <div style="font-size:34px;">🔒</div>
+          <h3 style="color:#fde047;margin:4px 0;">Prédios Bloqueados</h3>
+          <p style="font-size:12px;color:#cbd5e1;line-height:1.5;">
+            Alcance o <strong>Nível ${BUILDINGS_UNLOCK_LEVEL} de Comandante</strong> para desbloquear a Mina de Ouro, Taverna e Santuário de Cristais!
+          </p>
+          <div style="font-size:12px;color:#94a3b8;margin-top:4px;">
+            Seu nível atual: <strong style="color:#fde047;">Nível ${state.level} / ${BUILDINGS_UNLOCK_LEVEL}</strong>
+          </div>
+        </div>
+      `;
+    } else {
+      const buildingsHtml = BUILDINGS.map(b => {
+        const lv = state.buildings?.[b.id] || 0;
+        const isMax = lv >= b.maxLevel;
+        const cost = getBuildingUpgradeCost(b, lv);
+        const canBuy = !isMax && state.gold >= cost;
+        const rateParts = [];
+        if (b.goldPerHour > 0) rateParts.push(`${ICONS.gold} +${fmt(b.goldPerHour * Math.max(1, lv))}G/h`);
+        if (b.gemsPerHour > 0) rateParts.push(`${ICONS.gem} +${b.gemsPerHour * Math.max(1, lv)}/h`);
+
+        return `
+          <div class="quest-card">
+            <div class="quest-info">
+              <h3>${ICONS.castle} ${b.name} <span style="color:#fde047;font-size:12px;">Lv.${lv}/${b.maxLevel}</span></h3>
+              <p>${b.desc}</p>
+              <p style="color:#4ade80;font-weight:700;margin-top:4px;">
+                ${lv === 0 ? `Nível 1: ${rateParts.join(' • ')}` : `Produção atual: ${rateParts.join(' • ')}`}
+              </p>
+            </div>
+            <button class="btn ${lv === 0 ? 'btn-green' : 'btn-gold'} btn-sm" data-build-id="${b.id}" ${canBuy ? '' : 'disabled'}>
+              ${isMax ? 'MÁX' : `${lv === 0 ? 'Construir' : 'Evoluir'}<br/>${fmt(cost)}G`}
+            </button>
+          </div>
+        `;
+      }).join('');
+
+      bodyHtml = `
+        <div class="income-collector-card">
+          <div class="income-row">
+            <div>
+              <div style="font-size:12px;font-weight:800;color:#fde047;">Renda Passiva Acumulada (máx. ${pending.maxHours}h)</div>
+              <div style="font-size:11px;color:#94a3b8;margin-top:2px;">
+                Taxa atual: ${ICONS.gold} ${fmt(pending.goldPerHour)}G/h • ${ICONS.gem} ${pending.gemsPerHour}/h
+              </div>
+            </div>
+            <button class="btn btn-green btn-sm" id="btn-collect-income" ${hasBuildingLoot ? '' : 'disabled'}>
+              Coletar
+            </button>
+          </div>
+          <div style="display:flex;gap:12px;background:rgba(2,6,23,0.65);border-radius:10px;padding:8px 10px;font-size:13px;font-weight:800;">
+            <span style="color:#4ade80;">${ICONS.gold} +${fmt(pending.gold)}G</span>
+            <span style="color:#38bdf8;">${ICONS.gem} +${fmt(pending.gems)}</span>
+          </div>
+        </div>
+        ${buildingsHtml}
+      `;
+    }
+  } else {
+    const items = ACHIEVEMENTS.map(a => ({ a, st: getAchievementState(state, a) }));
+    items.sort((x, y) => {
+      const rank = item => (item.st.maxed ? 2 : item.st.done ? 0 : 1);
+      return rank(x) - rank(y);
+    });
+
+    bodyHtml = items.map(({ a, st }) => {
+      const pct = st.maxed ? 100 : Math.min(100, Math.round((st.current / st.target) * 100));
+      return `
+        <div class="ach-card ${st.maxed ? 'claimed' : st.done ? 'claimable' : ''}">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <div>
+              <div style="font-size:13px;font-weight:800;color:#fff;">
+                ${ICONS.trophySm} ${a.name}
+                <span style="font-size:10px;color:#fde047;background:rgba(250,204,21,0.14);padding:1px 6px;border-radius:99px;margin-left:4px;">Etapa ${st.tier}</span>
+              </div>
+              <div style="font-size:11px;color:#cbd5e1;margin-top:2px;">${st.desc} <span style="color:#64748b;">(+${st.growthPct}%/etapa)</span></div>
+              <div style="font-size:11px;color:#38bdf8;font-weight:700;margin-top:3px;">
+                ${ICONS.gem} +${fmt(st.gems)} • ${ICONS.gold} +${fmt(st.gold)}G
+              </div>
+            </div>
+            <button class="btn ${st.done ? 'btn-green' : 'btn-ghost'} btn-sm"
+              data-ach-id="${a.id}" ${st.done ? '' : 'disabled'}>
+              ${st.maxed ? 'MÁX ✓' : st.done ? 'Resgatar' : `${st.current}/${st.target}`}
+            </button>
+          </div>
+          <div class="ach-prog-bg"><div class="ach-prog-fill" style="width:${pct}%;"></div></div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  screenEl.innerHTML = `
+    <div class="screen-pad">
+      ${subTabsHtml}
+      ${bodyHtml}
     </div>
   `;
 
-  document.getElementById('btn-q-daily').onclick = handleDailyGift;
+  screenEl.querySelectorAll('[data-qtab]').forEach(btn => {
+    btn.onclick = () => {
+      questsSubTab = btn.dataset.qtab;
+      sfx.click();
+      renderQuests();
+    };
+  });
+
+  document.getElementById('btn-q-daily')?.addEventListener('click', handleDailyGift);
   screenEl.querySelectorAll('[data-quest-id]').forEach(btn => {
     btn.onclick = () => {
+      const q = QUICK_QUESTS.find(item => item.id === btn.dataset.questId);
+      if (q && state.energy < q.energyCost) {
+        openEnergyRefillModal(`Energia insuficiente para ${q.name} (precisa de ${q.energyCost}).`);
+        return;
+      }
       const res = runQuickQuest(state, btn.dataset.questId);
       if (!res.ok) {
         showToast(res.reason);
@@ -1347,11 +1658,51 @@ function renderQuests() {
       sfx.coin();
       showToast(
         res.leveledUp
-          ? `🎉 Nível ${state.level}! +${fmt(res.quest.gold)}G, +${res.quest.gems + 50} Gemas e Energia cheia!`
+          ? `Nível ${state.level}! +${fmt(res.quest.gold)}G, +${res.quest.gems + 50} Gemas e Energia cheia!`
           : `✓ ${res.quest.name}: +${fmt(res.quest.gold)}G e +${res.quest.gems} Gemas!`
       );
       updateHUD();
       renderQuests();
+    };
+  });
+
+  document.getElementById('btn-collect-income')?.addEventListener('click', () => {
+    const res = collectBuildingIncome(state);
+    if (!res.ok) {
+      showToast(res.reason);
+      return;
+    }
+    sfx.coin();
+    updateHUD();
+    renderQuests();
+    showToast(`Coletado: +${fmt(res.gold)}G e +${fmt(res.gems)} Diamantes!`);
+  });
+
+  screenEl.querySelectorAll('[data-build-id]').forEach(btn => {
+    btn.onclick = () => {
+      const res = upgradeBuilding(state, btn.dataset.buildId);
+      if (!res.ok) {
+        showToast(res.reason);
+        return;
+      }
+      sfx.upgrade();
+      updateHUD();
+      renderQuests();
+      showToast(`Prédio evoluído para o Nível ${res.newLevel}!`);
+    };
+  });
+
+  screenEl.querySelectorAll('[data-ach-id]').forEach(btn => {
+    btn.onclick = () => {
+      const res = claimAchievement(state, btn.dataset.achId);
+      if (!res.ok) {
+        showToast(res.reason);
+        return;
+      }
+      sfx.victory();
+      updateHUD();
+      renderQuests();
+      showToast(`Etapa ${res.completedTier} concluída: +${fmt(res.gems)} Diamantes e +${fmt(res.gold)}G!`);
     };
   });
 }

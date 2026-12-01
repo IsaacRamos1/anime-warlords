@@ -2016,3 +2016,46 @@ h1, h2, h3, .featured-name, .art-lightbox-caption h3, .gacha-hero-banner h3 {
   from { transform: translateY(-10px); opacity: 0; }
   to { transform: translateY(0); opacity: 1; }
 }
+
+/* ---------- BOOT ASSET LOADER ---------- */
+.boot-loader {
+  height: 100%;
+  min-height: 460px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px;
+  background: radial-gradient(circle at center, #1e1b4b 0%, #090d16 75%);
+}
+
+.boot-logo {
+  font-family: 'Cinzel', serif;
+  font-size: 24px;
+  font-weight: 900;
+  color: #fde047;
+  text-shadow: 0 0 20px rgba(250, 204, 21, 0.5);
+}
+
+.boot-bar-bg {
+  width: 78%;
+  height: 10px;
+  background: #020617;
+  border: 1px solid #475569;
+  border-radius: 99px;
+  overflow: hidden;
+}
+
+.boot-bar-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #38bdf8, #a855f7, #f472b6);
+  transition: width 0.12s ease;
+}
+
+.boot-pct {
+  font-size: 12px;
+  color: #cbd5e1;
+  font-weight: 700;
+}

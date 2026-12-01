@@ -9,8 +9,9 @@ import {
   performGacha, levelUpChar, awakenChar, toggleTeamMember,
   autoOptimizeTeam, runQuickQuest, claimDailyGift, completeStageVictory
 } from './game.js?v=28';
-import { sfx } from './sfx.js?v=32';
+import { sfx } from './sfx.js?v=33';
 import { ICONS, elIcon } from './icons.js?v=11';
+import { loadAssetBundle, hydrateGameAssets } from './assets.js?v=33';
 
 let state = loadState();
 let currentTab = 'home';
@@ -341,7 +342,7 @@ function openOptionsModal() {
         Progresso salvo automaticamente no navegador.
       </div>
       <div style="background:#0f172a;border:1px solid #334155;border-radius:12px;padding:10px;font-size:11px;line-height:1.55;color:#94a3b8;margin-bottom:12px;">
-        <div style="color:#fde047;font-weight:800;margin-bottom:4px;">Anime Warlords • v1.1.0</div>
+        <div style="color:#fde047;font-weight:800;margin-bottom:4px;">Anime Warlords • v1.1.1</div>
         <div>• Projeto indie <strong>100% gratuito</strong> (sem compras com dinheiro real) • Indicação: <strong>14+</strong></div>
         <div>• Ilustrações das personagens geradas com IA (<em>Animagine XL 4.0</em> — <em>Fair AI Public License 1.0-SD</em>).</div>
         <div>• Ícones vetoriais e trilha sonora sintetizada (Web Audio API) criados para o projeto.</div>
@@ -1337,5 +1338,26 @@ setInterval(() => {
   updateHUD();
 }, 1000);
 
-updateHUD();
-renderScreen();
+// Boot game after decoding assets/bundle.pak into memory
+async function bootApp() {
+  screenEl.innerHTML = `
+    <div class="boot-loader">
+      <div class="boot-logo">Anime Warlords</div>
+      <div class="boot-bar-bg"><div class="boot-bar-fill" id="boot-bar-fill"></div></div>
+      <div class="boot-pct" id="boot-pct">Carregando recursos... 0%</div>
+    </div>
+  `;
+  const fillEl = document.getElementById('boot-bar-fill');
+  const pctEl = document.getElementById('boot-pct');
+
+  await loadAssetBundle('assets/bundle.pak?v=33', pct => {
+    if (fillEl) fillEl.style.width = `${pct}%`;
+    if (pctEl) pctEl.textContent = `Carregando recursos... ${pct}%`;
+  });
+
+  hydrateGameAssets(CHARACTERS, STAGES);
+  updateHUD();
+  renderScreen();
+}
+
+bootApp();

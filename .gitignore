@@ -4,6 +4,7 @@ __pycache__/
 *.pyc
 generate_art.py
 generate_voices.py
+pack_assets.py
 PROMPTS_ART.md
 jogar.bat
 

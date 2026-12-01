@@ -2,6 +2,10 @@
 
 Todas as mudanças notáveis do projeto seguem [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [v1.1.1] — 2026-12-01
+### Adicionado
+- **Asset Bundle (`assets/bundle.pak`) + Carregador em memória (`js/assets.js`):** todas as imagens e vozes empacotadas em um único arquivo binário ofuscado (`3,51 MB`) com tela de carregamento inicial, mantendo as pastas `assets/images/` e `assets/voices/` protegidas fora do GitHub enquanto o GitHub Pages carrega 100% dos recursos.
+
 ## [v1.1.0] — 2026-12-01
 ### Adicionado
 - **Animação cinematográfica de invocação (Gacha)** em 3 atos: céu estrelado, círculo mágico rúnico, estrela cadente, 24 partículas + ondas de choque, tremor de tela em 5★/6★, áudio sincronizado, Spotlight de revelação e botão `Pular`.

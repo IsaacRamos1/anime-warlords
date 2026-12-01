@@ -228,8 +228,8 @@ class SoundEngine {
   playVoice(url, onEnd) {
     this.stopVoice();
     if (!url) return;
-    const sep = url.includes('?') ? '&' : '?';
-    const audio = new Audio(`${url}${sep}v=32`);
+    const finalUrl = url.startsWith('blob:') ? url : `${url}${url.includes('?') ? '&' : '?'}v=33`;
+    const audio = new Audio(finalUrl);
     audio.volume = 1.0;
     this.voiceAudio = audio;
 

@@ -2,7 +2,7 @@
 // ANIME WARLORDS — State, Gacha & Mechanics
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, GACHA_COSTS } from './data.js?v=20';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, GACHA_COSTS } from './data.js?v=27';
 
 const SAVE_KEY = 'anime_warlords_save_v1';
 const ENERGY_REGEN_SECONDS = 25; // Fast & fun regen (1 energy every 25s)
@@ -51,12 +51,6 @@ export function loadState() {
     merged.owned = cleanOwned;
     merged.team = (merged.team || []).filter(id => cleanOwned[id]).slice(0, 4);
     if (merged.team.length === 0) merged.team = [Object.keys(cleanOwned)[0]];
-    if (!merged.nyxUnlockedGift) {
-      if (!cleanOwned.nyx) {
-        cleanOwned.nyx = { count: 1, level: 1, awake: 0 };
-      }
-      merged.nyxUnlockedGift = true;
-    }
     if (!cleanOwned[merged.featuredId]) merged.featuredId = merged.team[0];
     return merged;
   } catch {

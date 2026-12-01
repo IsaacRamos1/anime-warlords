@@ -319,9 +319,11 @@ export const CHARACTERS = [
     skillTag: 'Julgamento + Cura 18%',
     skillDesc: 'Desce dos céus com uma lança de luz divina, causando dano celestial extremo e curando 18% do HP.',
     quote: 'Dos céus dourados, trago a vitória absoluta!',
+    voice: 'assets/voices/voice_hikari.mp3',
     img: 'assets/images/char_hikari.jpg',
     facePos: '48% 22%',
   },
+  /* Desabilitada temporariamente:
   {
     id: 'nyx',
     name: 'Nyx',
@@ -340,6 +342,7 @@ export const CHARACTERS = [
     img: 'assets/images/char_nyx.jpg',
     facePos: '59% 16%',
   },
+  */
   {
     id: 'raika',
     name: 'Raika',
@@ -356,6 +359,7 @@ export const CHARACTERS = [
     skillTag: 'Golpe Supremo +25% Crit',
     skillDesc: 'Concentra toda a fúria da tempestade em um único soco avassalador que estilhaça qualquer guarda.',
     quote: 'Meus olhos não precisam ver sua guarda... meus punhos já a quebraram.',
+    voice: 'assets/voices/voice_raika.mp3',
     img: 'assets/images/char_raika.jpg',
     facePos: '38% 28%',
   },
@@ -376,6 +380,7 @@ export const CHARACTERS = [
     skillTag: 'Healer • Grupo + Revive',
     skillDesc: 'Invoca ondas sagradas que causam dano de Água, curam TODA a equipe em 24% do HP máximo e ressuscitam 1 aliada caída com 35% de vida!',
     quote: 'Enquanto as marés responderem à minha voz, nenhuma de nós cairá.',
+    voice: 'assets/voices/voice_seraphina.mp3',
     img: 'assets/images/char_seraphina.jpg',
     facePos: '49% 32%',
   },

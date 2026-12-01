@@ -42,6 +42,7 @@ class SoundEngine {
     this.bgmTimer = null;
     this.bgmStep = 0;
     this.bgmStarted = false;
+    this.voiceAudio = null;
   }
 
   init() {
@@ -178,21 +179,30 @@ class SoundEngine {
     if (superEffective) this.tone(660, 0.12, 'triangle', 0.09, 0.03);
   }
 
-  summonStart() {
-    [330, 392, 494, 587, 659, 784].forEach((f, i) => {
-      this.tone(f, 0.15, 'sine', 0.08, i * 0.07);
+  summonStart(maxRarity = 3) {
+    // Rising astral arpeggio + impact chime at 1.05s
+    const notes = maxRarity >= 6
+      ? [330, 392, 494, 587, 659, 784, 988, 1175]
+      : maxRarity >= 5
+        ? [330, 392, 494, 587, 659, 784, 988]
+        : [294, 349, 440, 523, 587, 698];
+    notes.forEach((f, i) => {
+      this.tone(f, 0.22, 'sine', 0.08, i * 0.11);
     });
+    // Meteor strike / shockwave boom at 1.05s
+    this.tone(110, 0.35, 'triangle', 0.16, 1.05);
+    this.tone(maxRarity >= 5 ? 880 : 660, 0.4, 'sine', 0.12, 1.08);
   }
 
   summonReveal(rarity) {
     if (rarity >= 6) {
-      [523, 659, 784, 1046, 1318, 1568].forEach((f, i) => this.tone(f, 0.28, 'triangle', 0.13, i * 0.07));
+      [523, 659, 784, 1046, 1318, 1568, 2093].forEach((f, i) => this.tone(f, 0.36, 'triangle', 0.13, i * 0.07));
     } else if (rarity >= 5) {
-      [523, 659, 784, 1046].forEach((f, i) => this.tone(f, 0.24, 'triangle', 0.12, i * 0.08));
+      [523, 659, 784, 1046, 1318].forEach((f, i) => this.tone(f, 0.28, 'triangle', 0.12, i * 0.08));
     } else if (rarity >= 4) {
-      [440, 554, 659].forEach((f, i) => this.tone(f, 0.18, 'triangle', 0.1, i * 0.07));
+      [440, 554, 659, 880].forEach((f, i) => this.tone(f, 0.2, 'triangle', 0.1, i * 0.07));
     } else {
-      this.tone(523, 0.12, 'sine', 0.09);
+      this.tone(523, 0.14, 'sine', 0.09);
     }
   }
 
@@ -202,6 +212,43 @@ class SoundEngine {
 
   defeat() {
     [330, 294, 261, 196].forEach((f, i) => this.tone(f, 0.22, 'sawtooth', 0.09, i * 0.12));
+  }
+
+  stopVoice() {
+    if (this.voiceAudio) {
+      this.voiceAudio.pause();
+      this.voiceAudio.currentTime = 0;
+      this.voiceAudio = null;
+    }
+    if (this.bgmGain && this.ctx && !this.muted) {
+      this.bgmGain.gain.setTargetAtTime(0.22, this.ctx.currentTime, 0.12);
+    }
+  }
+
+  playVoice(url, onEnd) {
+    this.stopVoice();
+    if (!url) return;
+    const sep = url.includes('?') ? '&' : '?';
+    const audio = new Audio(`${url}${sep}v=32`);
+    audio.volume = 1.0;
+    this.voiceAudio = audio;
+
+    // Gently duck BGM while the character speaks
+    if (this.bgmGain && this.ctx && !this.muted) {
+      this.bgmGain.gain.setTargetAtTime(0.05, this.ctx.currentTime, 0.08);
+    }
+
+    const restore = () => {
+      if (this.voiceAudio === audio) this.voiceAudio = null;
+      if (this.bgmGain && this.ctx && !this.muted) {
+        this.bgmGain.gain.setTargetAtTime(0.22, this.ctx.currentTime, 0.15);
+      }
+      if (onEnd) onEnd();
+    };
+
+    audio.addEventListener('ended', restore, { once: true });
+    audio.addEventListener('error', restore, { once: true });
+    audio.play().catch(restore);
   }
 }
 

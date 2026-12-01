@@ -2,14 +2,14 @@
 // ANIME WARLORDS — UI & Screen Controller
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, GACHA_COSTS } from './data.js?v=20';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, GACHA_COSTS } from './data.js?v=27';
 import {
   loadState, saveState, resetSave, xpForNextLevel, tickEnergy,
   getCharStats, getLevelUpCost, getTeamPower, getElementMultiplier,
   performGacha, levelUpChar, awakenChar, toggleTeamMember,
   autoOptimizeTeam, runQuickQuest, claimDailyGift, completeStageVictory
-} from './game.js?v=20';
-import { sfx } from './sfx.js?v=16';
+} from './game.js?v=28';
+import { sfx } from './sfx.js?v=32';
 import { ICONS, elIcon } from './icons.js?v=11';
 
 let state = loadState();
@@ -95,6 +95,11 @@ function openFullArtLightbox(charId) {
     <button class="art-lightbox-close" id="close-art-lb" title="Fechar">✕</button>
     <div class="art-lightbox-frame rarity-${c.rarity}">
       <img src="${c.img}" alt="${c.name}" />
+      ${c.rarity >= 6 && c.voice ? `
+        <button class="voice-play-btn" id="btn-play-voice" style="--v-color:${el.color};" title="Ouvir voz">
+          ${ICONS.soundOn}
+        </button>
+      ` : ''}
     </div>
     <div class="art-lightbox-caption">
       <div style="font-size:12px;font-weight:800;color:${rar.color};letter-spacing:0.5px;">
@@ -107,6 +112,7 @@ function openFullArtLightbox(charId) {
   `;
 
   const closeLb = () => {
+    sfx.stopVoice();
     lb.remove();
     document.removeEventListener('keydown', onKey);
   };
@@ -118,6 +124,14 @@ function openFullArtLightbox(charId) {
     if (e.target === lb) closeLb();
   });
   lb.querySelector('#close-art-lb').onclick = closeLb;
+  const voiceBtn = lb.querySelector('#btn-play-voice');
+  if (voiceBtn) {
+    voiceBtn.onclick = e => {
+      e.stopPropagation();
+      voiceBtn.classList.add('playing');
+      sfx.playVoice(c.voice, () => voiceBtn.classList.remove('playing'));
+    };
+  }
   document.addEventListener('keydown', onKey);
   document.body.appendChild(lb);
 }
@@ -327,7 +341,7 @@ function openOptionsModal() {
         Progresso salvo automaticamente no navegador.
       </div>
       <div style="background:#0f172a;border:1px solid #334155;border-radius:12px;padding:10px;font-size:11px;line-height:1.55;color:#94a3b8;margin-bottom:12px;">
-        <div style="color:#fde047;font-weight:800;margin-bottom:4px;">Anime Warlords • v1.0.0</div>
+        <div style="color:#fde047;font-weight:800;margin-bottom:4px;">Anime Warlords • v1.1.0</div>
         <div>• Projeto indie <strong>100% gratuito</strong> (sem compras com dinheiro real) • Indicação: <strong>14+</strong></div>
         <div>• Ilustrações das personagens geradas com IA (<em>Animagine XL 4.0</em> — <em>Fair AI Public License 1.0-SD</em>).</div>
         <div>• Ícones vetoriais e trilha sonora sintetizada (Web Audio API) criados para o projeto.</div>
@@ -357,7 +371,7 @@ function renderGacha() {
   const curIcon = ICONS.gem;
   const curBalance = state.gems;
 
-  const showcaseIds = isGem ? ['seraphina', 'raika', 'nyx'] : ['kaede', 'akane', 'yuki'];
+  const showcaseIds = isGem ? ['seraphina', 'raika', 'hikari'] : ['kaede', 'akane', 'yuki'];
   const showcaseHtml = showcaseIds.map(id => {
     const c = CHAR_MAP[id];
     return `
@@ -401,7 +415,7 @@ function renderGacha() {
           }
         </div>
         <h3>${isGem ? 'Invocação das Valquírias' : 'Recrutamento da Guilda'}</h3>
-        <p>${isGem ? 'Chance de invocar Raika, Nyx e Hikari (6★ Míticas) e Homura (5★)!' : 'Mais barato em diamantes para colecionar e fundir garotas de 1★ a 4★!'}</p>
+        <p>${isGem ? 'Chance de invocar Seraphina, Raika e Hikari (6★ Míticas) e Homura (5★)!' : 'Mais barato em diamantes para colecionar e fundir garotas de 1★ a 4★!'}</p>
 
         <div class="banner-art-row">${showcaseHtml}</div>
 
@@ -456,26 +470,74 @@ function triggerSummon(mode, count) {
     return;
   }
   updateHUD();
-  sfx.summonStart();
 
   const maxRarity = Math.max(...res.results.map(r => r.char.rarity));
   const orbInfo = RARITIES[maxRarity];
-  const orbBg = maxRarity === 6
-    ? 'linear-gradient(135deg, #ec4899, #a855f7, #38bdf8, #fde047)'
-    : `radial-gradient(circle, #fff, ${orbInfo.color})`;
+  const isMythic = maxRarity >= 6;
+  sfx.summonStart(maxRarity);
 
-  openModal(`
-    <div class="modal-box summon-stage">
-      <div style="font-size:13px;color:#cbd5e1;font-weight:700;">Invocando ${count}x...</div>
-      <div class="summon-orb" style="background:${orbBg};box-shadow:0 0 42px ${orbInfo.glow};">✨</div>
-      <div style="font-size:15px;font-weight:900;color:${orbInfo.color};">
-        ${maxRarity >= 6 ? '🌈 ENERGIA MÍTICA DETECTADA!!' : maxRarity >= 5 ? '🌟 BRILHO LENDÁRIO!!' : maxRarity >= 4 ? '💜 AURA ÉPICA!' : '✨ Abrindo Portal...'}
-      </div>
+  // Build twinkling starfield + 24 radial burst particles
+  const bgStarsHtml = Array.from({ length: 32 }, (_, i) => {
+    const x = (i * 37 + 13) % 100;
+    const y = (i * 53 + 7) % 100;
+    const delay = ((i % 7) * 0.22).toFixed(2);
+    return `<span class="bg-star" style="left:${x}%;top:${y}%;animation-delay:${delay}s;"></span>`;
+  }).join('');
+
+  const palette = isMythic
+    ? ['#f472b6', '#a855f7', '#38bdf8', '#fde047', '#4ade80']
+    : [orbInfo.color, '#ffffff', orbInfo.color];
+
+  const particlesHtml = Array.from({ length: 24 }, (_, i) => {
+    const angle = (i / 24) * Math.PI * 2;
+    const dist = 135 + (i % 3) * 48;
+    const tx = Math.round(Math.cos(angle) * dist);
+    const ty = Math.round(Math.sin(angle) * dist);
+    const pColor = palette[i % palette.length];
+    return `<span class="summon-particle" style="--tx:${tx}px;--ty:${ty}px;--p-color:${pColor};"></span>`;
+  }).join('');
+
+  const statusMsg = maxRarity >= 6
+    ? 'SUPERNOVA MÍTICA 6★!!'
+    : maxRarity >= 5
+      ? 'BRILHO LENDÁRIO 5★!!'
+      : maxRarity >= 4
+        ? 'ENERGIA ÉPICA 4★!'
+        : 'CONEXÃO ESTELAR...';
+
+  // Clean up any existing cinema overlay
+  document.getElementById('summon-cinema')?.remove();
+  document.getElementById('spotlight-overlay')?.remove();
+
+  const cinema = document.createElement('div');
+  cinema.id = 'summon-cinema';
+  cinema.className = `summon-cinema ${maxRarity >= 5 ? 'shake' : ''}`;
+  cinema.style.setProperty('--sum-color', orbInfo.color);
+  cinema.innerHTML = `
+    <button class="summon-skip-btn" id="btn-skip-summon">Pular ⏭</button>
+    <div class="summon-stars-bg">${bgStarsHtml}</div>
+    <div class="summon-meteor"></div>
+    <div class="summon-ring-wrap">
+      <svg class="summon-magic-svg" viewBox="0 0 200 200" fill="none">
+        <circle cx="100" cy="100" r="90" stroke="${orbInfo.color}" stroke-width="2" stroke-dasharray="10 6" opacity="0.85"/>
+        <circle cx="100" cy="100" r="74" stroke="#ffffff" stroke-width="1.3" opacity="0.7"/>
+        <polygon points="100,14 123,77 188,100 123,123 100,186 77,123 12,100 77,77" stroke="${orbInfo.color}" stroke-width="2" fill="${orbInfo.color}" fill-opacity="0.1"/>
+        <polygon points="100,26 164,138 36,138" stroke="#ffffff" stroke-width="1.4" opacity="0.65"/>
+        <polygon points="100,174 164,62 36,62" stroke="${orbInfo.color}" stroke-width="1.4" opacity="0.65"/>
+      </svg>
+      <div class="summon-core-orb ${isMythic ? 'mythic' : ''}"></div>
+      <div class="summon-shockwave"></div>
+      <div class="summon-shockwave wave2"></div>
+      ${particlesHtml}
     </div>
-  `, false);
+    <div class="summon-status-label">${statusMsg}</div>
+    <div class="summon-flash"></div>
+  `;
+  document.body.appendChild(cinema);
 
-  setTimeout(() => {
-    sfx.summonReveal(maxRarity);
+  let finished = false;
+
+  function showSummaryModal() {
     const cardsHtml = res.results.map((item, idx) => {
       const c = item.char;
       return `
@@ -513,7 +575,63 @@ function triggerSummon(mode, count) {
     document.getElementById('close-summon').onclick = () => { closeModal(); renderScreen(); };
     document.getElementById('btn-summon-ok').onclick = () => { closeModal(); renderScreen(); };
     document.getElementById('btn-summon-again').onclick = () => triggerSummon(mode, count);
-  }, 850);
+  }
+
+  function showSpotlightThenSummary(item) {
+    const c = item.char;
+    const rar = RARITIES[c.rarity];
+    const el = ELEMENTS[c.element];
+    const sp = document.createElement('div');
+    sp.id = 'spotlight-overlay';
+    sp.className = 'spotlight-overlay';
+    sp.style.setProperty('--sp-color', rar.color);
+    sp.innerHTML = `
+      <div class="spotlight-rays"></div>
+      <div class="spotlight-card-frame rarity-${c.rarity}">
+        ${item.isNew ? '<span class="summon-new-tag" style="font-size:11px;padding:3px 9px;">NOVO!</span>' : ''}
+        <img src="${c.img}" alt="${c.name}" />
+      </div>
+      <div class="spotlight-info">
+        <div style="font-size:12px;font-weight:900;color:${rar.color};letter-spacing:0.8px;">
+          ${rar.name.toUpperCase()} (${rar.short}) • ${elIcon(c.element)} ${el.name}
+        </div>
+        <div style="color:#fde047;font-size:18px;margin:2px 0;">${starsStr(c.rarity)}</div>
+        <h3 style="font-size:21px;color:#fff;margin-bottom:4px;">${c.name}${titleWithArticle(c)}</h3>
+        <p style="font-size:12px;color:#cbd5e1;font-style:italic;">"${c.quote}"</p>
+        <p style="font-size:11px;color:#94a3b8;margin-top:14px;">Toque em qualquer lugar para continuar</p>
+      </div>
+    `;
+    sp.onclick = () => {
+      sp.remove();
+      if (count === 1) {
+        renderScreen();
+      } else {
+        showSummaryModal();
+      }
+    };
+    document.body.appendChild(sp);
+  }
+
+  function completeCinema(skipped = false) {
+    if (finished) return;
+    finished = true;
+    cinema.remove();
+    sfx.summonReveal(maxRarity);
+
+    // Highlight best pull in full spotlight on 1x or whenever a 5★/6★ drops (unless skipped)
+    const bestPull = [...res.results].sort((a, b) => b.char.rarity - a.char.rarity)[0];
+    if (!skipped && (count === 1 || bestPull.char.rarity >= 5)) {
+      showSpotlightThenSummary(bestPull);
+    } else {
+      showSummaryModal();
+    }
+  }
+
+  const timer = setTimeout(() => completeCinema(false), 2200);
+  cinema.querySelector('#btn-skip-summon').onclick = () => {
+    clearTimeout(timer);
+    completeCinema(true);
+  };
 }
 
 // ==========================================

@@ -2,6 +2,15 @@
 
 Todas as mudanças notáveis do projeto seguem [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
+## [v1.1.0] — 2026-12-01
+### Adicionado
+- **Animação cinematográfica de invocação (Gacha)** em 3 atos: céu estrelado, círculo mágico rúnico, estrela cadente, 24 partículas + ondas de choque, tremor de tela em 5★/6★, áudio sincronizado, Spotlight de revelação e botão `Pular`.
+- **Vozes exclusivas em japonês para 6★ Míticas** (Hikari, Raika e Seraphina) com botão circular luminoso no canto da arte expandida e atenuação automática da BGM.
+- **Borda prismática 6★ intensificada** nos cards, Spotlight e visualizador em tela cheia (`⤢`).
+### Alterado
+- **Nyx** desabilitada temporariamente; vitrine do Banner Estelar atualizada para Seraphina, Raika e Hikari.
+- **Proteção de mídia:** imagens (`assets/images/`) e vozes (`assets/voices/`) removidas do repositório Git e protegidas no `.gitignore` (mantidas apenas localmente).
+
 ## [v1.0.0] — 2026-12-01
 ### Adicionado
 - **20 personagens originais (1★ a 6★)** em 5 elementos (Fogo, Água, Natureza, Luz e Trevas), incluindo 2 Healers com mecânicas distintas (cura no alvo mais ferido e cura em grupo + ressurreição).

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="50%" r="60%">
+      <stop offset="0%" stop-color="#7c2d12"/>
+      <stop offset="100%" stop-color="#1c0a05"/>
+    </radialGradient>
+    <radialGradient id="slime" cx="42%" cy="38%" r="60%">
+      <stop offset="0%" stop-color="#fde047"/>
+      <stop offset="45%" stop-color="#f97316"/>
+      <stop offset="100%" stop-color="#b91c1c"/>
+    </radialGradient>
+  </defs>
+  <rect width="300" height="300" fill="url(#bg)"/>
+  <!-- Embers -->
+  <circle cx="55" cy="70" r="5" fill="#fb923c" opacity="0.8"/>
+  <circle cx="245" cy="85" r="4" fill="#fde047" opacity="0.85"/>
+  <circle cx="80" cy="235" r="4" fill="#f97316" opacity="0.7"/>
+  <circle cx="235" cy="225" r="6" fill="#ef4444" opacity="0.7"/>
+  <!-- Shadow -->
+  <ellipse cx="150" cy="250" rx="95" ry="18" fill="#000" opacity="0.5"/>
+  <!-- Slime Body -->
+  <path d="M55 232 C42 175 76 105 150 105 C224 105 258 175 245 232 C236 254 64 254 55 232 Z" fill="url(#slime)" stroke="#7f1d1d" stroke-width="5"/>
+  <!-- Flame spikes -->
+  <path d="M85 128 Q75 95 102 112 M215 128 Q225 95 198 112" stroke="#fde047" stroke-width="6" fill="none" stroke-linecap="round"/>
+  <!-- Golden Crown -->
+  <polygon points="105,112 115,62 138,90 150,52 162,90 185,62 195,112" fill="#facc15" stroke="#92400e" stroke-width="4" stroke-linejoin="round"/>
+  <circle cx="150" cy="96" r="6" fill="#ef4444"/>
+  <circle cx="126" cy="98" r="4.5" fill="#38bdf8"/>
+  <circle cx="174" cy="98" r="4.5" fill="#38bdf8"/>
+  <!-- Angry Glowing Eyes -->
+  <polygon points="102,165 136,178 108,192" fill="#fef08a" stroke="#450a0a" stroke-width="3"/>
+  <polygon points="198,165 164,178 192,192" fill="#fef08a" stroke="#450a0a" stroke-width="3"/>
+  <!-- Jagged Grin -->
+  <path d="M108 214 L122 204 L136 218 L150 204 L164 218 L178 204 L192 214" fill="none" stroke="#450a0a" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

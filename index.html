@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Anime Warlords — Gacha RPG</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;900&family=Outfit:wght@400;600;700;800;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/style.css?v=20" />
+</head>
+<body>
+  <div id="app-shell">
+    <!-- TOP HUD (Monster Warlords Style) -->
+    <header class="top-hud">
+      <div class="hud-row-main">
+        <div class="level-box">
+          <div class="level-star" id="hud-level">1</div>
+          <div class="xp-col">
+            <div class="xp-bar-bg"><div class="xp-bar-fill" id="hud-xp-fill"></div></div>
+            <div class="xp-text" id="hud-xp-text">XP: 0/80</div>
+          </div>
+        </div>
+        <div class="currencies">
+          <div class="currency gold" title="Ouro">
+            <span class="cur-icon" id="ico-gold"></span>
+            <span id="hud-gold">1.500</span>G
+          </div>
+          <div class="currency gems" title="Gemas">
+            <span class="cur-icon" id="ico-gem"></span>
+            <span id="hud-gems">1.200</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-row-sub">
+        <div class="stat-pill energy-pill">
+          <span id="ico-energy"></span>
+          <strong id="hud-energy">30/30</strong>
+          <small id="hud-energy-timer"></small>
+        </div>
+        <div class="stat-pill power-pill">
+          <span id="ico-power"></span>
+          <span>Poder:</span>
+          <strong id="hud-power">0</strong>
+        </div>
+        <button class="icon-mini-btn" id="btn-mute" title="Som"></button>
+      </div>
+    </header>
+
+    <!-- MAIN CONTENT VIEWPORT -->
+    <main id="screen-container"></main>
+
+    <!-- BOTTOM NAVIGATION BAR -->
+    <nav class="bottom-nav">
+      <button class="nav-btn active" data-tab="home">
+        <span class="nav-ico" data-nav-ico="home"></span>
+        <span class="nav-lbl">Início</span>
+      </button>
+      <button class="nav-btn" data-tab="gacha">
+        <span class="nav-ico" data-nav-ico="summon"></span>
+        <span class="nav-lbl">Gacha</span>
+      </button>
+      <button class="nav-btn" data-tab="collection">
+        <span class="nav-ico" data-nav-ico="cards"></span>
+        <span class="nav-lbl">Coleção</span>
+      </button>
+      <button class="nav-btn" data-tab="battle">
+        <span class="nav-ico" data-nav-ico="swords"></span>
+        <span class="nav-lbl">Batalha</span>
+      </button>
+      <button class="nav-btn" data-tab="quests">
+        <span class="nav-ico" data-nav-ico="scroll"></span>
+        <span class="nav-lbl">Missões</span>
+      </button>
+    </nav>
+
+    <!-- MODAL LAYER (Character Detail, Gacha Animation, Battle Arena) -->
+    <div id="modal-root" class="modal-root hidden"></div>
+
+    <!-- TOAST NOTIFICATIONS -->
+    <div id="toast-root" class="toast-root"></div>
+  </div>
+
+  <script type="module" src="js/app.js?v=21"></script>
+</body>
+</html>

@@ -1,0 +1,1223 @@
+// ==========================================
+// ANIME WARLORDS — UI & Screen Controller
+// ==========================================
+
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, GACHA_COSTS } from './data.js?v=20';
+import {
+  loadState, saveState, resetSave, xpForNextLevel, tickEnergy,
+  getCharStats, getLevelUpCost, getTeamPower, getElementMultiplier,
+  performGacha, levelUpChar, awakenChar, toggleTeamMember,
+  autoOptimizeTeam, runQuickQuest, claimDailyGift, completeStageVictory
+} from './game.js?v=20';
+import { sfx } from './sfx.js?v=16';
+import { ICONS, elIcon } from './icons.js?v=11';
+
+let state = loadState();
+let currentTab = 'home';
+let gachaMode = 'gem'; // 'gem' | 'gold'
+let activeChapter = 1;
+let battleSpeed = 1;   // 1 or 2
+let battleActive = false;
+let slideshowTimer = null;
+let slideshowFrontLayer = 'a';
+
+const screenEl = document.getElementById('screen-container');
+const modalRoot = document.getElementById('modal-root');
+const toastRoot = document.getElementById('toast-root');
+
+const fmt = n => Math.floor(n).toLocaleString('pt-BR');
+const starsStr = n => '★'.repeat(n);
+const faceStyle = (c, zoom = 1.38) => `--face-pos:${c.facePos || '50% 20%'};--face-zoom:${zoom};`;
+const titleWithArticle = c => `, ${c.article || 'a'} ${c.title}`;
+
+function showToast(msg) {
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = msg;
+  toastRoot.appendChild(el);
+  setTimeout(() => el.remove(), 2500);
+}
+
+function updateHUD() {
+  const { secondsToNext } = tickEnergy(state);
+  const nextXp = xpForNextLevel(state.level);
+  const pct = Math.min(100, Math.round((state.xp / nextXp) * 100));
+
+  document.getElementById('hud-level').textContent = state.level;
+  document.getElementById('hud-xp-fill').style.width = `${pct}%`;
+  document.getElementById('hud-xp-text').textContent = `XP: ${fmt(state.xp)}/${fmt(nextXp)}`;
+  document.getElementById('hud-gold').textContent = fmt(state.gold);
+  document.getElementById('hud-gems').textContent = fmt(state.gems);
+  document.getElementById('hud-energy').textContent = `${state.energy}/${state.maxEnergy}`;
+  document.getElementById('hud-energy-timer').textContent =
+    state.energy < state.maxEnergy ? `(+1 em ${secondsToNext}s)` : 'CHEIA';
+  document.getElementById('hud-power').textContent = fmt(getTeamPower(state));
+}
+
+function stopHomeSlideshow() {
+  if (slideshowTimer) {
+    clearInterval(slideshowTimer);
+    slideshowTimer = null;
+  }
+}
+
+function setTab(tab) {
+  stopHomeSlideshow();
+  currentTab = tab;
+  document.querySelectorAll('.nav-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.tab === tab);
+  });
+  sfx.click();
+  renderScreen();
+}
+
+function closeModal() {
+  if (battleActive) sfx.setBgmMode('lobby');
+  battleActive = false;
+  modalRoot.classList.add('hidden');
+  modalRoot.innerHTML = '';
+}
+
+function openFullArtLightbox(charId) {
+  const c = CHAR_MAP[charId];
+  if (!c) return;
+  const rar = RARITIES[c.rarity];
+  const el = ELEMENTS[c.element];
+  sfx.click();
+
+  const existing = document.getElementById('art-lightbox');
+  if (existing) existing.remove();
+
+  const lb = document.createElement('div');
+  lb.id = 'art-lightbox';
+  lb.className = 'art-lightbox';
+  lb.innerHTML = `
+    <button class="art-lightbox-close" id="close-art-lb" title="Fechar">✕</button>
+    <div class="art-lightbox-frame rarity-${c.rarity}">
+      <img src="${c.img}" alt="${c.name}" />
+    </div>
+    <div class="art-lightbox-caption">
+      <div style="font-size:12px;font-weight:800;color:${rar.color};letter-spacing:0.5px;">
+        ${rar.name.toUpperCase()} (${rar.short}) • ${elIcon(c.element)} ${el.name} • <span style="color:#fde047;">${starsStr(c.rarity)}</span>
+      </div>
+      <h3>${c.name}${titleWithArticle(c)}</h3>
+      <p><em>"${c.quote}"</em></p>
+      <p style="font-size:11px;color:#64748b;margin-top:8px;">Toque fora da imagem ou aperte ESC para voltar</p>
+    </div>
+  `;
+
+  const closeLb = () => {
+    lb.remove();
+    document.removeEventListener('keydown', onKey);
+  };
+  const onKey = e => {
+    if (e.key === 'Escape') closeLb();
+  };
+
+  lb.addEventListener('click', e => {
+    if (e.target === lb) closeLb();
+  });
+  lb.querySelector('#close-art-lb').onclick = closeLb;
+  document.addEventListener('keydown', onKey);
+  document.body.appendChild(lb);
+}
+
+function openModal(html, allowBackdropClose = true) {
+  modalRoot.innerHTML = html;
+  modalRoot.classList.remove('hidden');
+  modalRoot.onclick = e => {
+    if (allowBackdropClose && e.target === modalRoot) closeModal();
+  };
+}
+
+// ==========================================
+// 1. HOME SCREEN (Monster Warlords Hub)
+// ==========================================
+function renderHome() {
+  stopHomeSlideshow();
+  slideshowFrontLayer = 'a';
+  const featId = state.owned[state.featuredId] ? state.featuredId : state.team[0];
+  let currentDisplayedId = featId;
+  const feat = CHAR_MAP[featId];
+  const el = ELEMENTS[feat.element];
+  const today = new Date().toISOString().slice(0, 10);
+  const hasDaily = state.dailyBonusClaimedDate !== today;
+  const canPull10 = state.gems >= GACHA_COSTS.gem10;
+
+  const squadSlotsHtml = [0, 1, 2, 3].map(idx => {
+    const id = state.team[idx];
+    if (!id || !state.owned[id]) {
+      return `<div class="squad-slot" data-action="go-collection"><span style="color:#64748b;font-size:20px;">+</span></div>`;
+    }
+    const c = CHAR_MAP[id];
+    const o = state.owned[id];
+    return `
+      <div class="squad-slot filled rarity-${c.rarity}" data-char-id="${id}">
+        <img class="face-focus" src="${c.img}" alt="${c.name}" style="${faceStyle(c, 1.48)}" />
+        <span class="mini-el">${elIcon(c.element)}</span>
+        <span class="mini-lv">Lv.${o.level}${o.awake ? `+${o.awake}` : ''}</span>
+      </div>
+    `;
+  }).join('');
+
+  screenEl.innerHTML = `
+    <div class="home-screen">
+      <img class="home-hero-bg visible" id="home-bg-a" src="${feat.img}" alt="${feat.name}" />
+      <img class="home-hero-bg" id="home-bg-b" src="${feat.img}" alt="" />
+      <div class="home-hero-vignette"></div>
+
+      <div class="home-header-bar">
+        <div class="home-badge-card">
+          <h2>Anime Warlords</h2>
+          <p>Coleção: <strong>${Object.keys(state.owned).length}/${CHARACTERS.length}</strong> • Fase <strong>${state.maxUnlockedStage}</strong></p>
+        </div>
+        <div class="home-top-actions">
+          <button class="home-glass-ico" data-action="daily-gift" title="Presente Diário">
+            ${ICONS.gift}${hasDaily ? '<span class="ico-dot"></span>' : ''}
+          </button>
+          <button class="home-glass-ico ${state.homeSlideshow ? 'active' : ''}" id="btn-home-slideshow" title="${state.homeSlideshow ? 'Desligar troca automática (5s)' : 'Ligar troca automática do fundo (5s)'}">
+            ${state.homeSlideshow ? ICONS.pause : ICONS.play}
+          </button>
+          <button class="home-glass-ico" id="btn-home-expand" title="Ver arte completa">${ICONS.expand}</button>
+          <button class="home-glass-ico" data-action="options" title="Opções">${ICONS.gear}</button>
+        </div>
+      </div>
+
+      <div class="home-stage-hitarea" id="home-stage-hit" title="Toque para ver detalhes de ${feat.name}"></div>
+
+      <div class="home-bottom-dock">
+        <div class="featured-caption" id="home-caption">
+          <div class="featured-name-row">
+            <div class="featured-name" id="home-feat-name">${elIcon(feat.element)} ${feat.name}<span style="font-family:Outfit,sans-serif;font-weight:600;font-size:12px;color:#cbd5e1;">${titleWithArticle(feat)}</span></div>
+            <span id="home-feat-stars" style="color:#fde047;font-size:12px;white-space:nowrap;">${starsStr(feat.rarity)}</span>
+          </div>
+          <div class="featured-quote" id="home-feat-quote">"${feat.quote}"</div>
+        </div>
+
+        <div class="home-squad-bar">
+          <div class="squad-header">
+            <span>${ICONS.sword} TIME ATIVO (${state.team.length}/4)</span>
+            <span style="color:#fde047;">Poder: ${fmt(getTeamPower(state))}</span>
+          </div>
+          <div class="squad-slots">${squadSlotsHtml}</div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  function crossfadeToChar(nextId) {
+    const nextChar = CHAR_MAP[nextId];
+    if (!nextChar) return;
+    currentDisplayedId = nextId;
+    const bgA = document.getElementById('home-bg-a');
+    const bgB = document.getElementById('home-bg-b');
+    if (!bgA || !bgB) return;
+
+    const incoming = slideshowFrontLayer === 'a' ? bgB : bgA;
+    const outgoing = slideshowFrontLayer === 'a' ? bgA : bgB;
+    slideshowFrontLayer = slideshowFrontLayer === 'a' ? 'b' : 'a';
+
+    incoming.src = nextChar.img;
+    incoming.alt = nextChar.name;
+    // Trigger smooth CSS crossfade once frame applies
+    requestAnimationFrame(() => {
+      incoming.classList.add('visible');
+      outgoing.classList.remove('visible');
+    });
+
+    const nextEl = ELEMENTS[nextChar.element];
+    const nameEl = document.getElementById('home-feat-name');
+    const starsEl = document.getElementById('home-feat-stars');
+    const quoteEl = document.getElementById('home-feat-quote');
+    if (nameEl) nameEl.innerHTML = `${elIcon(nextChar.element)} ${nextChar.name}<span style="font-family:Outfit,sans-serif;font-weight:600;font-size:12px;color:#cbd5e1;">${titleWithArticle(nextChar)}</span>`;
+    if (starsEl) starsEl.textContent = starsStr(nextChar.rarity);
+    if (quoteEl) quoteEl.textContent = `"${nextChar.quote}"`;
+  }
+
+  function startHomeSlideshowIfEnabled() {
+    stopHomeSlideshow();
+    if (!state.homeSlideshow || state.team.length <= 1) return;
+    slideshowTimer = setInterval(() => {
+      if (currentTab !== 'home' || !state.homeSlideshow || state.team.length <= 1) return;
+      const curIdx = state.team.indexOf(currentDisplayedId);
+      const nextIdx = (curIdx + 1) % state.team.length;
+      crossfadeToChar(state.team[nextIdx]);
+    }, 5000);
+  }
+
+  startHomeSlideshowIfEnabled();
+
+  document.getElementById('btn-home-slideshow')?.addEventListener('click', () => {
+    state.homeSlideshow = !state.homeSlideshow;
+    saveState(state);
+    sfx.click();
+    const btn = document.getElementById('btn-home-slideshow');
+    if (btn) {
+      btn.classList.toggle('active', state.homeSlideshow);
+      btn.innerHTML = state.homeSlideshow ? ICONS.pause : ICONS.play;
+      btn.title = state.homeSlideshow ? 'Desligar troca automática (5s)' : 'Ligar troca automática do fundo (5s)';
+    }
+    if (state.homeSlideshow) {
+      if (state.team.length <= 1) {
+        showToast('Adicione pelo menos 2 garotas no time para alternar o fundo!');
+      } else {
+        showToast('▶ Troca automática do fundo LIGADA (a cada 5s)!');
+      }
+      startHomeSlideshowIfEnabled();
+    } else {
+      stopHomeSlideshow();
+      showToast('⏸ Troca automática do fundo DESLIGADA.');
+    }
+  });
+
+  document.getElementById('btn-home-expand')?.addEventListener('click', () => openFullArtLightbox(currentDisplayedId));
+  document.getElementById('home-stage-hit')?.addEventListener('click', () => openCharModal(currentDisplayedId));
+  document.getElementById('home-caption')?.addEventListener('click', () => openCharModal(currentDisplayedId));
+
+  screenEl.querySelectorAll('[data-char-id]').forEach(el => {
+    el.addEventListener('click', () => openCharModal(el.dataset.charId));
+  });
+  screenEl.querySelector('[data-action="go-gacha"]')?.addEventListener('click', () => setTab('gacha'));
+  screenEl.querySelectorAll('[data-action="go-collection"]').forEach(b => b.addEventListener('click', () => setTab('collection')));
+  screenEl.querySelector('[data-action="go-battle"]')?.addEventListener('click', () => setTab('battle'));
+  screenEl.querySelector('[data-action="go-boss"]')?.addEventListener('click', () => {
+    setTab('battle');
+    setTimeout(() => {
+      const bossCard = screenEl.querySelector('.boss-stage');
+      bossCard?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+  });
+  screenEl.querySelector('[data-action="go-quests"]')?.addEventListener('click', () => setTab('quests'));
+  screenEl.querySelector('[data-action="daily-gift"]')?.addEventListener('click', handleDailyGift);
+  screenEl.querySelector('[data-action="auto-team"]')?.addEventListener('click', () => {
+    autoOptimizeTeam(state);
+    sfx.upgrade();
+    showToast('Time otimizado com suas garotas mais fortes!');
+    updateHUD();
+    renderScreen();
+  });
+  screenEl.querySelector('[data-action="options"]')?.addEventListener('click', openOptionsModal);
+}
+
+function handleDailyGift() {
+  const res = claimDailyGift(state);
+  if (!res.ok) {
+    showToast(res.reason);
+    return;
+  }
+  sfx.victory();
+  showToast(`🎁 Presente recebido: +${res.gems} Gemas, +${fmt(res.gold)} Ouro e Energia cheia!`);
+  updateHUD();
+  renderScreen();
+}
+
+function openOptionsModal() {
+  openModal(`
+    <div class="modal-box">
+      <button class="modal-close" id="close-opt">✕</button>
+      <h3 style="color:#fde047;margin-bottom:8px;">${ICONS.gear} Opções &amp; Vantagens Elementais</h3>
+      <div style="background:#0f172a;border-radius:12px;padding:10px;font-size:12px;line-height:1.8;margin-bottom:12px;">
+        <div>${ICONS.fire} <strong>Fogo</strong> vence ${ICONS.nature} <strong>Natureza</strong> (+35% dano)</div>
+        <div>${ICONS.nature} <strong>Natureza</strong> vence ${ICONS.water} <strong>Água</strong> (+35% dano)</div>
+        <div>${ICONS.water} <strong>Água</strong> vence ${ICONS.fire} <strong>Fogo</strong> (+35% dano)</div>
+        <div>${ICONS.light} <strong>Luz</strong> e ${ICONS.dark} <strong>Trevas</strong> dão +35% um no outro!</div>
+      </div>
+      <div style="font-size:12px;color:#cbd5e1;margin-bottom:10px;">
+        Total de Invocações: <strong>${state.totalPulls}</strong><br/>
+        Progresso salvo automaticamente no navegador.
+      </div>
+      <div style="background:#0f172a;border:1px solid #334155;border-radius:12px;padding:10px;font-size:11px;line-height:1.55;color:#94a3b8;margin-bottom:12px;">
+        <div style="color:#fde047;font-weight:800;margin-bottom:4px;">Anime Warlords • v1.0.0</div>
+        <div>• Projeto indie <strong>100% gratuito</strong> (sem compras com dinheiro real) • Indicação: <strong>14+</strong></div>
+        <div>• Ilustrações das personagens geradas com IA (<em>Animagine XL 4.0</em> — <em>Fair AI Public License 1.0-SD</em>).</div>
+        <div>• Ícones vetoriais e trilha sonora sintetizada (Web Audio API) criados para o projeto.</div>
+      </div>
+      <button class="btn btn-danger" id="btn-reset-save" style="width:100%;">🗑️ Resetar Progresso</button>
+    </div>
+  `);
+  document.getElementById('close-opt').onclick = closeModal;
+  document.getElementById('btn-reset-save').onclick = () => {
+    if (confirm('Tem certeza que deseja apagar todo o seu progresso e recomeçar do zero?')) {
+      state = resetSave();
+      closeModal();
+      updateHUD();
+      setTab('home');
+      showToast('Progresso reiniciado!');
+    }
+  };
+}
+
+// ==========================================
+// 2. GACHA SCREEN
+// ==========================================
+function renderGacha() {
+  const isGem = gachaMode === 'gem';
+  const cost1 = isGem ? GACHA_COSTS.gem1 : GACHA_COSTS.gold1;
+  const cost10 = isGem ? GACHA_COSTS.gem10 : GACHA_COSTS.gold10;
+  const curIcon = ICONS.gem;
+  const curBalance = state.gems;
+
+  const showcaseIds = isGem ? ['seraphina', 'raika', 'nyx'] : ['kaede', 'akane', 'yuki'];
+  const showcaseHtml = showcaseIds.map(id => {
+    const c = CHAR_MAP[id];
+    return `
+      <div class="banner-showcase-card rarity-${c.rarity}" data-expand-char="${c.id}" title="Toque para ver a arte inteira de ${c.name}">
+        <div class="img-clip"><img class="face-focus" src="${c.img}" alt="${c.name}" style="${faceStyle(c, 1.35)}" /></div>
+        <span class="sc-zoom">${ICONS.expand}</span>
+        <span class="sc-stars">${starsStr(c.rarity)}</span>
+      </div>
+    `;
+  }).join('');
+
+  const pityPct = Math.min(100, Math.round((state.pity / GACHA_COSTS.pityLimit) * 100));
+
+  const ratesHtml = [6, 5, 4, 3, 2, 1].map(r => {
+    const info = RARITIES[r];
+    const rate = isGem ? info.rateGem : info.rateGold;
+    return `
+      <div class="rate-pill" style="border:1px solid ${info.color}55;color:${info.color};">
+        ${r}★ ${info.short}<br/><span style="color:#fff;">${rate}%</span>
+      </div>
+    `;
+  }).join('');
+
+  screenEl.innerHTML = `
+    <div class="screen-pad">
+      <div class="section-title">
+        <h2>${ICONS.summon} Portal de Invocação</h2>
+        <span style="font-size:12px;color:#cbd5e1;">Tiros: <strong>${state.totalPulls}</strong></span>
+      </div>
+
+      <div class="banner-tabs">
+        <button class="banner-tab ${isGem ? 'active' : ''}" data-mode="gem">${ICONS.gem} Banner Estelar (1★–6★)</button>
+        <button class="banner-tab ${!isGem ? 'active' : ''}" data-mode="gold">${ICONS.gem} Recrutamento Clássico (1★–4★)</button>
+      </div>
+
+      <div class="gacha-hero-banner ${isGem ? '' : 'gold-mode'}">
+        <div class="banner-tags-row">
+          ${isGem
+            ? '<span class="banner-tag">10x GARANTE 4★</span><span class="banner-tag">5★/6★ EM 70 TIROS</span>'
+            : '<span class="banner-tag">10x GARANTE 3★</span><span class="banner-tag">ÓTIMO PARA FUSÃO</span>'
+          }
+        </div>
+        <h3>${isGem ? 'Invocação das Valquírias' : 'Recrutamento da Guilda'}</h3>
+        <p>${isGem ? 'Chance de invocar Raika, Nyx e Hikari (6★ Míticas) e Homura (5★)!' : 'Mais barato em diamantes para colecionar e fundir garotas de 1★ a 4★!'}</p>
+
+        <div class="banner-art-row">${showcaseHtml}</div>
+
+        ${isGem ? `
+          <div class="pity-box">
+            <div class="pity-label">
+              <span>Garantido (5★/6★)</span>
+              <strong>${state.pity} / ${GACHA_COSTS.pityLimit}</strong>
+            </div>
+            <div class="pity-bar-bg"><div class="pity-bar-fill" style="width:${pityPct}%;"></div></div>
+          </div>
+        ` : ''}
+      </div>
+
+      <div class="pull-actions">
+        <button class="btn ${isGem ? 'btn-primary' : 'btn-gold'} pull-btn" id="btn-pull-1" ${curBalance < cost1 ? 'disabled' : ''}>
+          <span class="pull-title">Invocar 1x</span>
+          <span class="pull-cost">${curIcon} ${fmt(cost1)}</span>
+        </button>
+        <button class="btn ${isGem ? 'btn-purple' : 'btn-gold'} pull-btn" id="btn-pull-10" ${curBalance < cost10 ? 'disabled' : ''}>
+          <span class="pull-title">Invocar 10x</span>
+          <span class="pull-cost">${curIcon} ${fmt(cost10)} (-100)</span>
+        </button>
+      </div>
+
+      <div class="rates-card">
+        <div class="rates-grid" style="margin-top:0;">${ratesHtml}</div>
+      </div>
+    </div>
+  `;
+
+  screenEl.querySelectorAll('.banner-tab').forEach(btn => {
+    btn.onclick = () => {
+      gachaMode = btn.dataset.mode;
+      sfx.click();
+      renderGacha();
+    };
+  });
+
+  screenEl.querySelectorAll('[data-expand-char]').forEach(card => {
+    card.onclick = () => openFullArtLightbox(card.dataset.expandChar);
+  });
+
+  document.getElementById('btn-pull-1').onclick = () => triggerSummon(gachaMode, 1);
+  document.getElementById('btn-pull-10').onclick = () => triggerSummon(gachaMode, 10);
+}
+
+function triggerSummon(mode, count) {
+  const res = performGacha(state, mode, count);
+  if (!res.ok) {
+    showToast(res.reason);
+    return;
+  }
+  updateHUD();
+  sfx.summonStart();
+
+  const maxRarity = Math.max(...res.results.map(r => r.char.rarity));
+  const orbInfo = RARITIES[maxRarity];
+  const orbBg = maxRarity === 6
+    ? 'linear-gradient(135deg, #ec4899, #a855f7, #38bdf8, #fde047)'
+    : `radial-gradient(circle, #fff, ${orbInfo.color})`;
+
+  openModal(`
+    <div class="modal-box summon-stage">
+      <div style="font-size:13px;color:#cbd5e1;font-weight:700;">Invocando ${count}x...</div>
+      <div class="summon-orb" style="background:${orbBg};box-shadow:0 0 42px ${orbInfo.glow};">✨</div>
+      <div style="font-size:15px;font-weight:900;color:${orbInfo.color};">
+        ${maxRarity >= 6 ? '🌈 ENERGIA MÍTICA DETECTADA!!' : maxRarity >= 5 ? '🌟 BRILHO LENDÁRIO!!' : maxRarity >= 4 ? '💜 AURA ÉPICA!' : '✨ Abrindo Portal...'}
+      </div>
+    </div>
+  `, false);
+
+  setTimeout(() => {
+    sfx.summonReveal(maxRarity);
+    const cardsHtml = res.results.map((item, idx) => {
+      const c = item.char;
+      return `
+        <div class="summon-card rarity-${c.rarity}" data-expand-char="${c.id}" title="Toque para expandir" style="animation-delay:${idx * 0.06}s;cursor:pointer;">
+          ${item.isNew ? '<span class="summon-new-tag">NOVO!</span>' : ''}
+          <div class="summon-card-inner">
+            <div class="img-clip square"><img class="face-focus" src="${c.img}" alt="${c.name}" style="${faceStyle(c, 1.35)}" /></div>
+            <div style="font-size:12px;font-weight:800;margin-top:4px;">${elIcon(c.element)} ${c.name}</div>
+            <div style="font-size:11px;color:#fde047;">${starsStr(c.rarity)}</div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    const costAgain = mode === 'gem' ? GACHA_COSTS[`gem${count}`] : GACHA_COSTS[`gold${count}`];
+    const canAgain = state.gems >= costAgain;
+
+    openModal(`
+      <div class="modal-box">
+        <button class="modal-close" id="close-summon">✕</button>
+        <h3 style="text-align:center;color:#fde047;margin-bottom:4px;">${ICONS.summon} Resultado da Invocação (${count}x)</h3>
+        <div class="summon-results-grid ${count === 1 ? 'single' : ''}">${cardsHtml}</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">
+          <button class="btn btn-ghost" id="btn-summon-ok">Continuar</button>
+          <button class="btn btn-purple" id="btn-summon-again" style="white-space:nowrap;font-size:12px;" ${canAgain ? '' : 'disabled'}>
+            +${count}x (${ICONS.gem} ${fmt(costAgain)})
+          </button>
+        </div>
+      </div>
+    `);
+
+    modalRoot.querySelectorAll('[data-expand-char]').forEach(card => {
+      card.onclick = () => openFullArtLightbox(card.dataset.expandChar);
+    });
+    document.getElementById('close-summon').onclick = () => { closeModal(); renderScreen(); };
+    document.getElementById('btn-summon-ok').onclick = () => { closeModal(); renderScreen(); };
+    document.getElementById('btn-summon-again').onclick = () => triggerSummon(mode, count);
+  }, 850);
+}
+
+// ==========================================
+// 3. COLLECTION SCREEN (Monster Warlords Grid)
+// ==========================================
+function renderCollection() {
+  // Owned characters first, then by rarity descending (6★ down to 1★), then power descending
+  const sorted = [...CHARACTERS].sort((a, b) => {
+    const ownedA = state.owned[a.id] ? 1 : 0;
+    const ownedB = state.owned[b.id] ? 1 : 0;
+    if (ownedB !== ownedA) return ownedB - ownedA;
+    if (b.rarity !== a.rarity) return b.rarity - a.rarity;
+    if (ownedA && ownedB) {
+      return getCharStats(b.id, state.owned[b.id]).power - getCharStats(a.id, state.owned[a.id]).power;
+    }
+    return a.name.localeCompare(b.name);
+  });
+  const ownedCount = Object.keys(state.owned).length;
+
+  const cardsHtml = sorted.map(c => {
+    const entry = state.owned[c.id];
+    const inTeam = state.team.includes(c.id);
+    if (!entry) {
+      return `
+        <div class="col-card-wrap" data-locked="1" style="cursor:default;">
+          <div class="col-card locked">
+            <div class="img-clip"><img class="face-focus" src="${c.img}" alt="???" style="${faceStyle(c, 1.38)}" /></div>
+            <span class="el-badge">${elIcon(c.element)}</span>
+            <div class="stars-bar">${starsStr(c.rarity)}</div>
+          </div>
+          <div class="col-card-count" style="color:#64748b;">x0</div>
+          <div class="col-card-name" style="color:#64748b;">???</div>
+        </div>
+      `;
+    }
+    return `
+      <div class="col-card-wrap" data-char-id="${c.id}">
+        <div class="col-card rarity-${c.rarity}">
+          <div class="img-clip"><img class="face-focus" src="${c.img}" alt="${c.name}" style="${faceStyle(c, 1.38)}" /></div>
+          <span class="el-badge">${elIcon(c.element)}</span>
+          ${inTeam ? '<span class="team-badge">TIME</span>' : ''}
+          ${entry.awake > 0 ? `<span class="awake-badge">+${entry.awake}</span>` : ''}
+          <div class="stars-bar">${starsStr(c.rarity)}</div>
+        </div>
+        <div class="col-card-count">x${entry.count}</div>
+        <div class="col-card-name">${c.name} <small style="color:#fde047;">Lv.${entry.level}</small></div>
+      </div>
+    `;
+  }).join('');
+
+  screenEl.innerHTML = `
+    <div class="screen-pad">
+      <div class="section-title">
+        <h2>${ICONS.cards} Coleção (${ownedCount}/${CHARACTERS.length})</h2>
+        <button class="btn btn-gold btn-sm" id="btn-col-auto">${ICONS.energy} Auto-Time</button>
+      </div>
+      <div style="font-size:11px;color:#94a3b8;">
+        Toque em uma garota para <strong>Equipar no Time</strong>, <strong>Subir Nível</strong> ou <strong>Fundir Cópias (x2+)</strong>!
+      </div>
+      <div class="collection-grid">${cardsHtml}</div>
+    </div>
+  `;
+
+  document.getElementById('btn-col-auto').onclick = () => {
+    autoOptimizeTeam(state);
+    sfx.upgrade();
+    showToast('Time atualizado com as 4 garotas mais poderosas!');
+    updateHUD();
+    renderCollection();
+  };
+
+  screenEl.querySelectorAll('[data-char-id]').forEach(el => {
+    el.onclick = () => openCharModal(el.dataset.charId);
+  });
+}
+
+function openCharModal(charId) {
+  const c = CHAR_MAP[charId];
+  const entry = state.owned[charId];
+  if (!c || !entry) return;
+  const stats = getCharStats(charId, entry);
+  const el = ELEMENTS[c.element];
+  const rar = RARITIES[c.rarity];
+  const inTeam = state.team.includes(charId);
+  const isFeatured = state.featuredId === charId;
+  const lvCost = getLevelUpCost(entry.level, c.rarity);
+  const canFuse = entry.count >= 2;
+  const skillMult = c.skillMult || 1.4;
+  const skillDmg = Math.round(stats.atk * skillMult);
+  const skillPct = Math.round(skillMult * 100);
+
+  openModal(`
+    <div class="modal-box">
+      <button class="modal-close" id="close-char">✕</button>
+      <div class="char-detail-head">
+        <div class="char-detail-portrait rarity-${c.rarity}" id="btn-expand-art" title="Clique para ver a arte inteira">
+          <div class="img-clip"><img class="face-focus" src="${c.img}" alt="${c.name}" style="${faceStyle(c, 1.32)}" /></div>
+          <span class="zoom-hint">${ICONS.expand}</span>
+        </div>
+        <div style="flex:1;min-width:0;">
+          <div style="font-size:11px;font-weight:800;color:${rar.color};">${rar.name.toUpperCase()} (${rar.short}) • ${elIcon(c.element)} ${el.name}</div>
+          <h3 style="font-size:18px;margin:2px 0;">${c.name}</h3>
+          <div style="font-size:12px;color:#cbd5e1;">${c.title}</div>
+          <div style="color:#fde047;font-size:13px;margin-top:2px;">${starsStr(c.rarity)} ${entry.awake > 0 ? `<span style="color:#c084fc;font-weight:900;">+${entry.awake}</span>` : ''}</div>
+          <div style="font-size:11px;color:#94a3b8;margin-top:3px;">Cópias: <strong style="color:#fff;">x${entry.count}</strong> • Nível <strong style="color:#fde047;">${entry.level}</strong> <span style="color:#4ade80;font-weight:700;">(+${stats.growthPct}%/nv)</span></div>
+        </div>
+      </div>
+
+      <div class="skill-card" style="--el-color:${el.color};">
+        <div class="skill-card-top">
+          <div class="skill-card-title">${elIcon(c.element)} ${c.skill}</div>
+          <span class="skill-tag-pill">${c.skillTag || 'Skill Elemental'}</span>
+        </div>
+        <div class="skill-dmg-banner">
+          <span class="skill-dmg-label">Dano da Skill (${el.name})</span>
+          <div>
+            <span class="skill-dmg-value">${fmt(skillDmg)}</span>
+            <span class="skill-dmg-mult">(${skillPct}% ATK)</span>
+          </div>
+        </div>
+        <div class="skill-desc-text">${c.skillDesc || 'Ataque elemental concentrado contra o inimigo.'}</div>
+        <div class="skill-quote-text">"${c.quote}"</div>
+      </div>
+
+      <div class="char-stats-grid">
+        <div class="stat-box"><span>${ICONS.sword} Ataque</span><strong>${fmt(stats.atk)}</strong></div>
+        <div class="stat-box"><span>${ICONS.shield} Defesa</span><strong>${fmt(stats.def)}</strong></div>
+        <div class="stat-box"><span>${ICONS.heart} Vida (HP)</span><strong>${fmt(stats.hp)}</strong></div>
+        <div class="stat-box"><span>${ICONS.fire} Poder</span><strong style="color:#fb923c;">${fmt(stats.power)}</strong></div>
+      </div>
+
+      <div class="detail-actions">
+        <button class="btn ${inTeam ? 'btn-danger' : 'btn-green'}" id="btn-toggle-team">
+          ${inTeam ? 'Remover do Time' : 'Equipar no Time'}
+        </button>
+        <button class="btn btn-ghost" id="btn-set-featured" ${isFeatured ? 'disabled' : ''}>
+          ${isFeatured ? '⭐ Em Destaque' : '⭐ Destacar na Home'}
+        </button>
+        <button class="btn btn-gold" id="btn-level-up" ${state.gold < lvCost ? 'disabled' : ''}>
+          ⬆️ Nível (${fmt(lvCost)}G)
+        </button>
+        <button class="btn btn-purple" id="btn-awaken" ${canFuse ? '' : 'disabled'}>
+          🔮 Fundir Cópia (${entry.count >= 2 ? 'x1' : 'Precisa x2'})
+        </button>
+      </div>
+    </div>
+  `);
+
+  document.getElementById('close-char').onclick = closeModal;
+  document.getElementById('btn-expand-art').onclick = () => openFullArtLightbox(charId);
+
+  document.getElementById('btn-toggle-team').onclick = () => {
+    const res = toggleTeamMember(state, charId);
+    if (!res.ok && res.reason) showToast(res.reason);
+    else {
+      sfx.click();
+      updateHUD();
+      renderScreen();
+      openCharModal(charId);
+    }
+  };
+
+  document.getElementById('btn-set-featured').onclick = () => {
+    state.featuredId = charId;
+    saveState(state);
+    sfx.click();
+    showToast(`${c.name} agora está em destaque na tela inicial!`);
+    renderScreen();
+    openCharModal(charId);
+  };
+
+  document.getElementById('btn-level-up').onclick = () => {
+    const res = levelUpChar(state, charId);
+    if (!res.ok) showToast(res.reason);
+    else {
+      sfx.upgrade();
+      updateHUD();
+      renderScreen();
+      openCharModal(charId);
+    }
+  };
+
+  document.getElementById('btn-awaken').onclick = () => {
+    const res = awakenChar(state, charId);
+    if (!res.ok) showToast(res.reason);
+    else {
+      sfx.victory();
+      showToast(`🔮 ${c.name} despertou para +${res.newAwake}! (+28% poder)`);
+      updateHUD();
+      renderScreen();
+      openCharModal(charId);
+    }
+  };
+}
+
+// ==========================================
+// 4. BATTLE SCREEN & LIVE AUTO-BATTLE ARENA
+// ==========================================
+function renderBattle() {
+  const myPower = getTeamPower(state);
+  const currentChap = CHAPTERS.find(c => c.id === activeChapter) || CHAPTERS[0];
+  const chapterStages = STAGES.filter(st => (st.chapter || 1) === activeChapter);
+
+  const chapterTabsHtml = CHAPTERS.map(ch => `
+    <button
+      class="chapter-tab ${ch.id === activeChapter ? 'active' : ''} ${ch.unlocked ? '' : 'locked'}"
+      data-chapter-id="${ch.id}"
+      ${ch.unlocked ? '' : 'disabled'}
+      title="${ch.unlocked ? ch.title : `${ch.title} (Bloqueado)`}"
+    >
+      ${ch.label}${ch.unlocked ? '' : ' 🔒'}
+    </button>
+  `).join('');
+
+  const stagesHtml = chapterStages.map(st => {
+    const unlocked = st.id <= state.maxUnlockedStage;
+    const cleared = state.clearedStages.includes(st.id);
+    const el = ELEMENTS[st.element];
+    const ratio = myPower / st.power;
+    const diffColor = ratio >= 1.05 ? '#4ade80' : ratio >= 0.75 ? '#facc15' : '#fb7185';
+    const diffText = ratio >= 1.05 ? 'Favorável' : ratio >= 0.75 ? 'Equilibrado' : 'Difícil';
+
+    return `
+      <div class="stage-card ${st.isBoss ? 'boss-stage' : ''} ${unlocked ? '' : 'locked'}">
+        <img class="stage-thumb" src="${st.img}" alt="${st.enemyName}" />
+        <div class="stage-info">
+          <div class="stage-top">
+            <span class="stage-code">${st.code}</span>
+            ${st.isBoss ? `<span class="boss-pill">${ICONS.boss} BOSS</span>` : ''}
+            ${cleared ? '<span class="cleared-pill">✓ VENCIDA</span>' : ''}
+            <span style="font-size:11px;">${elIcon(st.element)} ${el.name}</span>
+          </div>
+          <div class="stage-name">${st.enemyName}</div>
+          <div class="stage-meta">
+            Poder Inimigo: <strong style="color:${diffColor};">${fmt(st.power)} (${diffText})</strong>
+          </div>
+          <div class="stage-rewards">
+            ${ICONS.gold} ${fmt(st.rewardGold)}G • ${ICONS.gem} ${st.rewardGems}${!cleared ? ` (+${st.firstClearGems} 1ª vez!)` : ''} • ${ICONS.energy}${st.energyCost}
+          </div>
+        </div>
+        <button class="btn ${st.isBoss ? 'btn-danger' : 'btn-primary'} btn-sm"
+          data-stage-id="${st.id}" ${unlocked ? '' : 'disabled'}>
+          ${unlocked ? 'Lutar' : '🔒'}
+        </button>
+      </div>
+    `;
+  }).join('');
+
+  screenEl.innerHTML = `
+    <div class="screen-pad">
+      <div class="section-title">
+        <h2>${ICONS.swords} Campanha &amp; Bosses</h2>
+        <span style="font-size:12px;color:#fb923c;font-weight:800;">Seu Poder: ${fmt(myPower)}</span>
+      </div>
+
+      <div class="chapter-tabs">${chapterTabsHtml}</div>
+
+      <div style="font-size:11px;color:#cbd5e1;display:flex;justify-content:space-between;align-items:center;">
+        <span><strong style="color:#fde047;">${currentChap.label}:</strong> ${currentChap.title}</span>
+        <span style="color:#94a3b8;">1-1 até 1-10</span>
+      </div>
+
+      <div class="stage-list">${stagesHtml}</div>
+    </div>
+  `;
+
+  screenEl.querySelectorAll('[data-chapter-id]').forEach(btn => {
+    btn.onclick = () => {
+      activeChapter = Number(btn.dataset.chapterId);
+      sfx.click();
+      renderBattle();
+    };
+  });
+
+  screenEl.querySelectorAll('[data-stage-id]').forEach(btn => {
+    btn.onclick = () => startAutoBattle(Number(btn.dataset.stageId));
+  });
+}
+
+function startAutoBattle(stageId) {
+  const stage = STAGES.find(s => s.id === stageId);
+  if (!stage) return;
+  if (state.energy < stage.energyCost) {
+    showToast(`Energia insuficiente! Precisa de ⚡${stage.energyCost}.`);
+    return;
+  }
+
+  state.energy -= stage.energyCost;
+  saveState(state);
+  updateHUD();
+  sfx.click();
+  sfx.setBgmMode('battle');
+
+  // Build live fighter state
+  const allies = state.team.map(id => {
+    const base = CHAR_MAP[id];
+    const stats = getCharStats(id, state.owned[id]);
+    return {
+      id,
+      name: base.name,
+      element: base.element,
+      skill: base.skill,
+      skillMult: base.skillMult || 1.4,
+      skillCritBonus: base.skillCritBonus || 0,
+      skillHealPct: base.skillHealPct || 0,
+      skillHealMode: base.skillHealMode || null,
+      skillHealRatio: base.skillHealRatio || 0,
+      skillRevivePct: base.skillRevivePct || 0,
+      img: base.img,
+      rarity: base.rarity,
+      atk: stats.atk,
+      def: stats.def,
+      maxHp: stats.hp,
+      hp: stats.hp,
+      turns: 0,
+    };
+  });
+
+  const enemy = {
+    name: stage.enemyName,
+    element: stage.element,
+    img: stage.img,
+    maxHp: stage.hp,
+    hp: stage.hp,
+    atk: stage.atk,
+  };
+
+  battleActive = true;
+
+  function renderArena() {
+    const enemyPct = Math.max(0, Math.round((enemy.hp / enemy.maxHp) * 100));
+    const alliesHtml = allies.map((a, i) => {
+      const pct = Math.max(0, Math.round((a.hp / a.maxHp) * 100));
+      return `
+        <div class="ally-fighter ${a.hp <= 0 ? 'ko' : ''}" id="ally-${i}">
+          <div class="rarity-${a.rarity}" style="border-radius:11px;padding:2px;">
+            <div class="img-clip square"><img class="face-focus" src="${a.img}" alt="${a.name}" style="${faceStyle(CHAR_MAP[a.id], 1.42)}" /></div>
+          </div>
+          <div style="font-size:10px;font-weight:800;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+            ${elIcon(a.element)} ${a.name}
+          </div>
+          <div class="hp-bar-wrap" style="height:9px;margin-top:3px;">
+            <div class="hp-bar-fill ally" style="width:${pct}%;"></div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    openModal(`
+      <div class="arena-box">
+        <div class="arena-top-bar">
+          <span style="font-size:12px;font-weight:800;color:#fde047;">${stage.code} • ${stage.name}</span>
+          <div style="display:flex;gap:6px;">
+            <button class="btn btn-ghost btn-sm" id="btn-speed">${battleSpeed}x</button>
+            <button class="btn btn-danger btn-sm" id="btn-flee">Sair</button>
+          </div>
+        </div>
+
+        <div class="enemy-zone" id="enemy-zone">
+          <img class="enemy-portrait" id="enemy-img" src="${enemy.img}" alt="${enemy.name}" />
+          <div style="font-size:15px;font-weight:900;margin-top:6px;">
+            ${elIcon(enemy.element)} ${enemy.name}
+          </div>
+          <div class="hp-bar-wrap">
+            <div class="hp-bar-fill" id="enemy-hp-fill" style="width:${enemyPct}%;"></div>
+            <div class="hp-bar-text" id="enemy-hp-text">${fmt(enemy.hp)} / ${fmt(enemy.maxHp)}</div>
+          </div>
+        </div>
+
+        <div class="battle-log" id="battle-log">⚔️ A batalha começou! Auto-combate ativo...</div>
+
+        <div class="arena-allies">${alliesHtml}</div>
+      </div>
+    `, false);
+
+    document.getElementById('btn-speed').onclick = () => {
+      battleSpeed = battleSpeed === 1 ? 2 : 1;
+      document.getElementById('btn-speed').textContent = `${battleSpeed}x`;
+    };
+    document.getElementById('btn-flee').onclick = () => {
+      closeModal();
+      renderScreen();
+    };
+  }
+
+  renderArena();
+
+  function spawnFloatingDmg(text, color = '#fde047', isBig = false) {
+    const zone = document.getElementById('enemy-zone');
+    if (!zone) return;
+    const d = document.createElement('div');
+    d.className = 'floating-dmg';
+    d.style.color = color;
+    d.style.fontSize = isBig ? '26px' : '21px';
+    d.style.textShadow = `0 2px 10px ${color}99, 0 2px 4px #000`;
+    d.textContent = text;
+    zone.appendChild(d);
+    setTimeout(() => d.remove(), 780);
+  }
+
+  let turnIdx = 0;
+
+  function stepBattle() {
+    if (!battleActive) return;
+
+    const aliveAllies = allies.filter(a => a.hp > 0);
+    if (enemy.hp <= 0) {
+      finishBattle(true);
+      return;
+    }
+    if (aliveAllies.length === 0) {
+      finishBattle(false);
+      return;
+    }
+
+    const logEl = document.getElementById('battle-log');
+    const enemyImg = document.getElementById('enemy-img');
+    const enemyHpFill = document.getElementById('enemy-hp-fill');
+    const enemyHpText = document.getElementById('enemy-hp-text');
+
+    if (turnIdx < allies.length) {
+      const ally = allies[turnIdx];
+      const idx = turnIdx;
+      turnIdx += 1;
+
+      if (ally.hp <= 0) {
+        stepBattle();
+        return;
+      }
+
+      const { mult, label } = getElementMultiplier(ally.element, enemy.element);
+      const elColor = ELEMENTS[ally.element].color;
+      ally.turns += 1;
+      const isSkillTurn = ally.turns % 2 === 1; // Triggers signature Skill every 2 turns (starting on turn 1!)
+      const activeMult = isSkillTurn ? ally.skillMult : 1.0;
+      const critChance = 0.16 + (isSkillTurn ? ally.skillCritBonus : 0);
+      const isCrit = Math.random() < critChance;
+      const variance = 0.92 + Math.random() * 0.16;
+      const dmg = Math.max(1, Math.round(ally.atk * activeMult * mult * (isCrit ? 1.5 : 1) * variance));
+      enemy.hp = Math.max(0, enemy.hp - dmg);
+
+      let healText = '';
+      if (isSkillTurn && ally.hp > 0) {
+        if (ally.skillHealMode === 'lowest') {
+          // Lumi: heal the most injured living ally
+          const living = allies.filter(a => a.hp > 0);
+          living.sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp));
+          const targetAlly = living[0];
+          if (targetAlly) {
+            const tIdx = allies.indexOf(targetAlly);
+            const healed = Math.round(targetAlly.maxHp * ally.skillHealRatio);
+            targetAlly.hp = Math.min(targetAlly.maxHp, targetAlly.hp + healed);
+            const fill = document.getElementById(`ally-${tIdx}`)?.querySelector('.hp-bar-fill');
+            if (fill) fill.style.width = `${Math.max(0, Math.round((targetAlly.hp / targetAlly.maxHp) * 100))}%`;
+            healText = ` <span style="color:#4ade80;">(Curou ${targetAlly.name} +${fmt(healed)} HP!)</span>`;
+          }
+        } else if (ally.skillHealMode === 'team_revive') {
+          // Seraphina: heal ALL living allies + revive 1 fallen ally!
+          let revivedName = null;
+          const fallen = allies.find(a => a.hp <= 0);
+          if (fallen && ally.skillRevivePct > 0) {
+            const fIdx = allies.indexOf(fallen);
+            fallen.hp = Math.max(1, Math.round(fallen.maxHp * ally.skillRevivePct));
+            const fEl = document.getElementById(`ally-${fIdx}`);
+            fEl?.classList.remove('ko');
+            const fFill = fEl?.querySelector('.hp-bar-fill');
+            if (fFill) fFill.style.width = `${Math.round((fallen.hp / fallen.maxHp) * 100)}%`;
+            revivedName = fallen.name;
+          }
+          allies.forEach((a, i) => {
+            if (a.hp > 0 && a.name !== revivedName) {
+              const h = Math.round(a.maxHp * ally.skillHealRatio);
+              a.hp = Math.min(a.maxHp, a.hp + h);
+              const fill = document.getElementById(`ally-${i}`)?.querySelector('.hp-bar-fill');
+              if (fill) fill.style.width = `${Math.max(0, Math.round((a.hp / a.maxHp) * 100))}%`;
+            }
+          });
+          healText = revivedName
+            ? ` <span style="color:#38bdf8;">(Cura em Grupo + RESSUSCITOU ${revivedName}!)</span>`
+            : ` <span style="color:#4ade80;">(Curou toda a equipe +${Math.round(ally.skillHealRatio * 100)}%!)</span>`;
+        } else if (ally.skillHealPct > 0) {
+          const healed = Math.round(ally.maxHp * ally.skillHealPct);
+          ally.hp = Math.min(ally.maxHp, ally.hp + healed);
+          const allyElHeal = document.getElementById(`ally-${idx}`);
+          const fillHeal = allyElHeal?.querySelector('.hp-bar-fill');
+          if (fillHeal) fillHeal.style.width = `${Math.max(0, Math.round((ally.hp / ally.maxHp) * 100))}%`;
+          healText = ` <span style="color:#4ade80;">(+${fmt(healed)} HP)</span>`;
+        }
+      }
+
+      const allyEl = document.getElementById(`ally-${idx}`);
+      allyEl?.classList.add('attacking');
+      enemyImg?.classList.add('hit');
+      setTimeout(() => {
+        allyEl?.classList.remove('attacking');
+        enemyImg?.classList.remove('hit');
+      }, 220);
+
+      sfx.hit(isSkillTurn || mult > 1 || isCrit);
+      spawnFloatingDmg(
+        `-${fmt(dmg)}${isCrit ? ' CRIT!' : ''}`,
+        elColor,
+        isSkillTurn || isCrit
+      );
+
+      if (enemyHpFill) enemyHpFill.style.width = `${Math.max(0, Math.round((enemy.hp / enemy.maxHp) * 100))}%`;
+      if (enemyHpText) enemyHpText.textContent = `${fmt(enemy.hp)} / ${fmt(enemy.maxHp)}`;
+      if (logEl) {
+        const moveTxt = isSkillTurn
+          ? `usou <strong style="color:${elColor};">${ally.skill}</strong>`
+          : `atacou`;
+        logEl.innerHTML = `<strong>${ally.name}</strong> ${moveTxt} e causou <strong style="color:${elColor};font-size:13px;">${fmt(dmg)}</strong>!${healText} ${label ? `<span style="color:#4ade80;margin-left:4px;">${label}</span>` : ''}`;
+      }
+    } else {
+      // Enemy attacks a random living ally
+      turnIdx = 0;
+      const target = aliveAllies[Math.floor(Math.random() * aliveAllies.length)];
+      const targetIndex = allies.indexOf(target);
+      const { mult } = getElementMultiplier(enemy.element, target.element);
+      const mitigated = Math.max(12, enemy.atk - target.def * 0.35);
+      const dmg = Math.max(1, Math.round(mitigated * mult * (0.9 + Math.random() * 0.2)));
+      target.hp = Math.max(0, target.hp - dmg);
+
+      sfx.hit(false);
+      const allyEl = document.getElementById(`ally-${targetIndex}`);
+      if (allyEl) {
+        const fill = allyEl.querySelector('.hp-bar-fill');
+        if (fill) fill.style.width = `${Math.max(0, Math.round((target.hp / target.maxHp) * 100))}%`;
+        if (target.hp <= 0) allyEl.classList.add('ko');
+      }
+      if (logEl) {
+        logEl.innerHTML = `<strong style="color:#fb7185;">${enemy.name}</strong> atacou <strong>${target.name}</strong> por <strong style="color:#fb7185;">${fmt(dmg)}</strong>!`;
+      }
+    }
+
+    setTimeout(stepBattle, battleSpeed === 2 ? 320 : 620);
+  }
+
+  function finishBattle(won) {
+    battleActive = false;
+    sfx.setBgmMode('lobby');
+    if (won) {
+      sfx.victory();
+      const rew = completeStageVictory(state, stage.id);
+      updateHUD();
+      const nextStage = STAGES.find(s => s.id === stage.id + 1);
+
+      openModal(`
+        <div class="modal-box" style="text-align:center;">
+          <div>${ICONS.trophy}</div>
+          <h2 style="color:#fde047;margin:4px 0;">VITÓRIA!</h2>
+          <p style="font-size:12px;color:#cbd5e1;margin-bottom:12px;">Você derrotou <strong>${stage.enemyName}</strong>!</p>
+          <div style="background:#0f172a;border-radius:12px;padding:12px;margin-bottom:12px;font-size:13px;line-height:1.9;">
+            <div>${ICONS.gold} Ouro: <strong style="color:#4ade80;">+${fmt(rew.goldEarned)}G</strong></div>
+            <div>${ICONS.gem} Gemas: <strong style="color:#38bdf8;">+${fmt(rew.gemsEarned)}</strong> ${rew.isFirstClear ? '<span style="color:#fde047;">(Bônus 1ª vez!)</span>' : ''}</div>
+            <div>${ICONS.star} Experiência: <strong>+${fmt(rew.xpEarned)} XP</strong></div>
+            ${rew.leveledUp ? '<div style="color:#fde047;font-weight:900;margin-top:4px;">SUBIU DE NÍVEL! (+50 Gemas &amp; Energia Cheia!)</div>' : ''}
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <button class="btn btn-ghost" id="btn-vic-back">Voltar</button>
+            ${nextStage
+              ? `<button class="btn btn-green" id="btn-vic-next">Próxima (${nextStage.code})</button>`
+              : `<button class="btn btn-gold" id="btn-vic-again">Lutar de Novo</button>`
+            }
+          </div>
+        </div>
+      `);
+
+      document.getElementById('btn-vic-back').onclick = () => { closeModal(); renderScreen(); };
+      document.getElementById('btn-vic-next')?.addEventListener('click', () => startAutoBattle(nextStage.id));
+      document.getElementById('btn-vic-again')?.addEventListener('click', () => startAutoBattle(stage.id));
+    } else {
+      sfx.defeat();
+      openModal(`
+        <div class="modal-box" style="text-align:center;">
+          <div style="font-size:42px;">💥</div>
+          <h2 style="color:#fb7185;margin:4px 0;">DERROTA</h2>
+          <p style="font-size:12px;color:#cbd5e1;margin-bottom:14px;">
+            <strong>${stage.enemyName}</strong> foi muito forte desta vez!<br/>
+            Dica: suba o nível das suas garotas, funda cópias repetidas ou tente o Gacha para reforçar o time!
+          </p>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <button class="btn btn-ghost" id="btn-def-back">Voltar</button>
+            <button class="btn btn-purple" id="btn-def-gacha">Ir ao Gacha ✨</button>
+          </div>
+        </div>
+      `);
+      document.getElementById('btn-def-back').onclick = () => { closeModal(); renderScreen(); };
+      document.getElementById('btn-def-gacha').onclick = () => { closeModal(); setTab('gacha'); };
+    }
+  }
+
+  setTimeout(stepBattle, 500);
+}
+
+// ==========================================
+// 5. QUESTS SCREEN (Monster Warlords Style)
+// ==========================================
+function renderQuests() {
+  const today = new Date().toISOString().slice(0, 10);
+  const dailyAvailable = state.dailyBonusClaimedDate !== today;
+
+  const questsHtml = QUICK_QUESTS.map(q => {
+    const locked = state.level < q.minLevel;
+    return `
+      <div class="quest-card" style="${locked ? 'opacity:0.5;' : ''}">
+        <div class="quest-info">
+          <h3>${ICONS.scroll} ${q.name}</h3>
+          <p>${ICONS.gold} +${fmt(q.gold)}G • ${ICONS.gem} +${q.gems} • ${ICONS.star} +${q.xp} XP</p>
+          ${locked ? `<p style="color:#fb7185;">Requer Nível ${q.minLevel}</p>` : ''}
+        </div>
+        <button class="btn btn-gold btn-sm" data-quest-id="${q.id}" ${locked || state.energy < q.energyCost ? 'disabled' : ''}>
+          ${ICONS.energy}${q.energyCost} Fazer
+        </button>
+      </div>
+    `;
+  }).join('');
+
+  screenEl.innerHTML = `
+    <div class="screen-pad">
+      <div class="section-title">
+        <h2>${ICONS.scroll} Missões Rápidas</h2>
+        <span style="font-size:11px;color:#94a3b8;">Farm rápido de Ouro e Gemas</span>
+      </div>
+
+      <div class="quest-card daily-chest">
+        <div class="quest-info">
+          <h3>${ICONS.gift} Presente Diário da Guilda</h3>
+          <p>${ICONS.gem} +500 Gemas • ${ICONS.gold} +2.000G • ${ICONS.energy} Energia Cheia</p>
+        </div>
+        <button class="btn btn-green btn-sm" id="btn-q-daily" ${dailyAvailable ? '' : 'disabled'}>
+          ${dailyAvailable ? 'Resgatar' : 'Recebido ✓'}
+        </button>
+      </div>
+
+      ${questsHtml}
+    </div>
+  `;
+
+  document.getElementById('btn-q-daily').onclick = handleDailyGift;
+  screenEl.querySelectorAll('[data-quest-id]').forEach(btn => {
+    btn.onclick = () => {
+      const res = runQuickQuest(state, btn.dataset.questId);
+      if (!res.ok) {
+        showToast(res.reason);
+        return;
+      }
+      sfx.coin();
+      showToast(
+        res.leveledUp
+          ? `🎉 Nível ${state.level}! +${fmt(res.quest.gold)}G, +${res.quest.gems + 50} Gemas e Energia cheia!`
+          : `✓ ${res.quest.name}: +${fmt(res.quest.gold)}G e +${res.quest.gems} Gemas!`
+      );
+      updateHUD();
+      renderQuests();
+    };
+  });
+}
+
+// ==========================================
+// ROUTER & INIT
+// ==========================================
+function renderScreen() {
+  if (currentTab === 'home') renderHome();
+  else if (currentTab === 'gacha') renderGacha();
+  else if (currentTab === 'collection') renderCollection();
+  else if (currentTab === 'battle') renderBattle();
+  else if (currentTab === 'quests') renderQuests();
+}
+
+// Hydrate static HUD & Bottom Nav SVG Icons
+document.getElementById('ico-gold').innerHTML = ICONS.gold;
+document.getElementById('ico-gem').innerHTML = ICONS.gem;
+document.getElementById('ico-energy').innerHTML = ICONS.energy;
+document.getElementById('ico-power').innerHTML = ICONS.sword;
+document.getElementById('btn-mute').innerHTML = ICONS.soundOn;
+document.querySelectorAll('[data-nav-ico]').forEach(el => {
+  el.innerHTML = ICONS[el.dataset.navIco] || '';
+});
+
+document.querySelectorAll('.nav-btn').forEach(btn => {
+  btn.addEventListener('click', () => setTab(btn.dataset.tab));
+});
+
+document.getElementById('btn-mute').addEventListener('click', () => {
+  const muted = sfx.toggleMute();
+  document.getElementById('btn-mute').innerHTML = muted ? ICONS.soundOff : ICONS.soundOn;
+});
+
+// Start cozy fantasy BGM automatically on first user gesture (browser autoplay rule)
+const unlockBgm = () => {
+  if (!sfx.muted && !sfx.bgmStarted) sfx.startBgm('lobby');
+  document.removeEventListener('pointerdown', unlockBgm);
+  document.removeEventListener('keydown', unlockBgm);
+};
+document.addEventListener('pointerdown', unlockBgm, { once: true });
+document.addEventListener('keydown', unlockBgm, { once: true });
+
+// Live Energy Tick every 1 second
+setInterval(() => {
+  const { changed } = tickEnergy(state);
+  if (changed) saveState(state);
+  updateHUD();
+}, 1000);
+
+updateHUD();
+renderScreen();

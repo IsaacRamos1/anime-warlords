@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300">
+  <defs>
+    <radialGradient id="bgD" cx="50%" cy="48%" r="60%">
+      <stop offset="0%" stop-color="#991b1b"/>
+      <stop offset="55%" stop-color="#3b0764"/>
+      <stop offset="100%" stop-color="#090512"/>
+    </radialGradient>
+    <linearGradient id="scale" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1e1b4b"/>
+      <stop offset="100%" stop-color="#090512"/>
+    </linearGradient>
+  </defs>
+  <rect width="300" height="300" fill="url(#bgD)"/>
+  <!-- Arcane Ring -->
+  <circle cx="150" cy="148" r="112" fill="none" stroke="#f43f5e" stroke-width="3" stroke-dasharray="10 8" opacity="0.65"/>
+  <!-- Dragon Wings -->
+  <path d="M150 155 L22 58 L38 148 L75 130 L52 198 L130 185 Z" fill="#311042" stroke="#f43f5e" stroke-width="3.5"/>
+  <path d="M150 155 L278 58 L262 148 L225 130 L248 198 L170 185 Z" fill="#311042" stroke="#f43f5e" stroke-width="3.5"/>
+  <!-- Dragon Neck & Head -->
+  <path d="M112 270 L122 178 L178 178 L188 270 Z" fill="url(#scale)" stroke="#e11d48" stroke-width="3"/>
+  <!-- Horns -->
+  <path d="M118 112 L78 44 L132 95 Z" fill="#e11d48" stroke="#fda4af" stroke-width="2.5"/>
+  <path d="M182 112 L222 44 L168 95 Z" fill="#e11d48" stroke="#fda4af" stroke-width="2.5"/>
+  <!-- Head -->
+  <polygon points="150,76 196,120 180,192 150,218 120,192 104,120" fill="url(#scale)" stroke="#fb7185" stroke-width="4"/>
+  <!-- Glowing Eyes -->
+  <polygon points="118,136 144,146 126,156" fill="#38bdf8"/>
+  <polygon points="182,136 156,146 174,156" fill="#38bdf8"/>
+  <!-- Roaring Arcane Breath -->
+  <polygon points="134,192 166,192 150,234" fill="#38bdf8" opacity="0.9"/>
+  <polygon points="140,192 160,192 150,222" fill="#e0f2fe"/>
+</svg>

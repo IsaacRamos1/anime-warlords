@@ -1,0 +1,15 @@
+# Local Python / AI generation environment (do not upload!)
+.venv/
+__pycache__/
+*.pyc
+generate_art.py
+PROMPTS_ART.md
+jogar.bat
+
+# Local image backups
+assets/images/backup_v1/
+
+# OS & logs
+.DS_Store
+Thumbs.db
+*.log

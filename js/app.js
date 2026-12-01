@@ -2,7 +2,7 @@
 // ANIME WARLORDS — UI & Screen Controller
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=43';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=45';
 import {
   loadState, saveState, resetSave, xpForNextLevel, tickEnergy,
   getCharStats, getLevelUpCost, getTeamPower, getElementMultiplier,
@@ -11,7 +11,7 @@ import {
   ENERGY_REFILL_COSTS, getEnergyRefillInfo, refillEnergyWithGold,
   getBuildingUpgradeCost, getPendingBuildingIncome, collectBuildingIncome, upgradeBuilding,
   getAchievementState, countClaimableAchievements, claimAchievement
-} from './game.js?v=43';
+} from './game.js?v=44';
 import { sfx } from './sfx.js?v=33';
 import { ICONS, elIcon } from './icons.js?v=36';
 import { loadAssetBundle, hydrateGameAssets } from './assets.js?v=33';
@@ -1911,7 +1911,7 @@ async function bootApp() {
   const fillEl = document.getElementById('boot-bar-fill');
   const pctEl = document.getElementById('boot-pct');
 
-  await loadAssetBundle('assets/bundle.pak?v=42', pct => {
+  await loadAssetBundle('assets/bundle.pak?v=45', pct => {
     if (fillEl) fillEl.style.width = `${pct}%`;
     if (pctEl) pctEl.textContent = `Carregando recursos... ${pct}%`;
   });

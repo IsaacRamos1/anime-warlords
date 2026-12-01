@@ -5,6 +5,8 @@ __pycache__/
 generate_art.py
 generate_voices.py
 pack_assets.py
+vault_studio.py
+vault_studio.bat
 PROMPTS_ART.md
 jogar.bat
 

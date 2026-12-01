@@ -586,6 +586,111 @@ export const QUICK_QUESTS = [
   { id: 'q4', name: 'Expedição ao Abismo',   energyCost: 15, gold: 2200, gems: 28, xp: 130, minLevel: 7 },
 ];
 
+export const BUILDINGS = [
+  {
+    id: 'gold_mine',
+    name: 'Mina de Ouro',
+    desc: 'Extrai Ouro continuamente mesmo com o jogo fechado.',
+    baseCost: 1200,
+    costScale: 1.65,
+    goldPerHour: 240,
+    gemsPerHour: 0,
+    maxLevel: 10,
+  },
+  {
+    id: 'tavern',
+    name: 'Taverna da Guilda',
+    desc: 'Atrai aventureiros, gerando Ouro e Diamantes passivos.',
+    baseCost: 2400,
+    costScale: 1.72,
+    goldPerHour: 360,
+    gemsPerHour: 3,
+    maxLevel: 10,
+  },
+  {
+    id: 'crystal_shrine',
+    name: 'Santuário de Cristais',
+    desc: 'Condensa energia estelar em Diamantes ao longo do dia.',
+    baseCost: 3600,
+    costScale: 1.80,
+    goldPerHour: 0,
+    gemsPerHour: 8,
+    maxLevel: 10,
+  },
+];
+
+export const BUILDINGS_UNLOCK_LEVEL = 5;
+
+export const ACHIEVEMENTS = [
+  {
+    id: 'pulls',
+    name: 'Invocador Estelar',
+    descFmt: t => `Faça ${t} invocações no Gacha`,
+    type: 'pulls',
+    baseTarget: 5,
+    targetGrowth: 0.80,   // +80% por etapa
+    baseGems: 80,
+    baseGold: 600,
+    rewardGrowth: 0.25,
+  },
+  {
+    id: 'battles',
+    name: 'Veterano de Batalha',
+    descFmt: t => `Vença ${t} batalhas na Campanha`,
+    type: 'battles',
+    baseTarget: 3,
+    targetGrowth: 0.75,   // +75% por etapa
+    baseGems: 70,
+    baseGold: 900,
+    rewardGrowth: 0.25,
+  },
+  {
+    id: 'level',
+    name: 'Ascensão do Comandante',
+    descFmt: t => `Alcance o Nível ${t} de Comandante`,
+    type: 'level',
+    baseTarget: 3,
+    targetGrowth: 0.50,   // +50% por etapa
+    baseGems: 100,
+    baseGold: 1200,
+    rewardGrowth: 0.30,
+  },
+  {
+    id: 'awaken',
+    name: 'Mestre das Fusões',
+    descFmt: t => `Acumule ${t} fusões de cópias (+1)`,
+    type: 'awaken',
+    baseTarget: 1,
+    targetGrowth: 1.00,   // +100% por etapa (dobra)
+    baseGems: 120,
+    baseGold: 1500,
+    rewardGrowth: 0.30,
+  },
+  {
+    id: 'buildings',
+    name: 'Senhor da Guilda',
+    descFmt: t => `Alcance ${t} níveis totais em Prédios`,
+    type: 'buildings',
+    baseTarget: 1,
+    targetGrowth: 0.70,   // +70% por etapa
+    maxTarget: 30,
+    baseGems: 110,
+    baseGold: 1400,
+    rewardGrowth: 0.30,
+  },
+  {
+    id: 'owned',
+    name: 'Colecionador da Guilda',
+    descFmt: t => `Colete ${t} garotas diferentes`,
+    type: 'owned',
+    baseTarget: 4,
+    targetGrowth: 0.50,   // +50% por etapa (até completar o elenco)
+    baseGems: 120,
+    baseGold: 1500,
+    rewardGrowth: 0.35,
+  },
+];
+
 export const GACHA_COSTS = {
   gem1: 150,
   gem10: 1400,

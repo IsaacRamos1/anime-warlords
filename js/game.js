@@ -2,7 +2,7 @@
 // ANIME WARLORDS — State, Gacha & Mechanics
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, GACHA_COSTS } from './data.js?v=35';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=37';
 
 const SAVE_KEY = 'anime_warlords_save_v1';
 const ENERGY_REGEN_SECONDS = 25; // Fast & fun regen (1 energy every 25s)
@@ -32,6 +32,10 @@ export function createInitialState() {
     dailyBonusClaimedDate: null,
     energyRefillsToday: 0,
     energyRefillDate: null,
+    buildings: { gold_mine: 0, tavern: 0, crystal_shrine: 0 },
+    lastBuildingCollect: Date.now(),
+    achievementTiers: {},
+    totalVictories: 0,
   };
 }
 
@@ -54,6 +58,10 @@ export function loadState() {
     merged.team = (merged.team || []).filter(id => cleanOwned[id]).slice(0, 4);
     if (merged.team.length === 0) merged.team = [Object.keys(cleanOwned)[0]];
     if (!cleanOwned[merged.featuredId]) merged.featuredId = merged.team[0];
+    merged.buildings = { gold_mine: 0, tavern: 0, crystal_shrine: 0, ...(merged.buildings || {}) };
+    if (!merged.lastBuildingCollect) merged.lastBuildingCollect = Date.now();
+    if (!merged.achievementTiers || typeof merged.achievementTiers !== 'object') merged.achievementTiers = {};
+    if (typeof merged.totalVictories !== 'number') merged.totalVictories = (merged.clearedStages || []).length;
     return merged;
   } catch {
     return createInitialState();
@@ -342,6 +350,7 @@ export function completeStageVictory(state, stageId) {
   const gemsEarned = stage.rewardGems + (isFirstClear ? stage.firstClearGems : 0);
   state.gold += goldEarned;
   state.gems += gemsEarned;
+  state.totalVictories = (state.totalVictories || 0) + 1;
   if (isFirstClear) {
     state.clearedStages.push(stageId);
     if (stageId >= state.maxUnlockedStage && stageId < STAGES.length) {
@@ -351,4 +360,136 @@ export function completeStageVictory(state, stageId) {
   const leveledUp = grantXp(state, stage.rewardXp);
   saveState(state);
   return { goldEarned, gemsEarned, xpEarned: stage.rewardXp, isFirstClear, leveledUp };
+}
+
+// ==========================================
+// BUILDINGS (Passive Offline Income — Max 12h)
+// ==========================================
+const MAX_OFFLINE_HOURS = 12;
+
+export function getBuildingUpgradeCost(building, currentLevel) {
+  return Math.floor(building.baseCost * Math.pow(building.costScale, currentLevel));
+}
+
+export function getBuildingRates(state) {
+  let goldPerHour = 0;
+  let gemsPerHour = 0;
+  for (const b of BUILDINGS) {
+    const lv = state.buildings?.[b.id] || 0;
+    goldPerHour += b.goldPerHour * lv;
+    gemsPerHour += b.gemsPerHour * lv;
+  }
+  return { goldPerHour, gemsPerHour };
+}
+
+export function getPendingBuildingIncome(state) {
+  const { goldPerHour, gemsPerHour } = getBuildingRates(state);
+  const elapsedHours = Math.min(
+    MAX_OFFLINE_HOURS,
+    Math.max(0, (Date.now() - (state.lastBuildingCollect || Date.now())) / 3600000)
+  );
+  const gold = Math.floor(goldPerHour * elapsedHours);
+  const gems = Math.floor(gemsPerHour * elapsedHours);
+  return { gold, gems, elapsedHours, goldPerHour, gemsPerHour, maxHours: MAX_OFFLINE_HOURS };
+}
+
+export function collectBuildingIncome(state) {
+  const pending = getPendingBuildingIncome(state);
+  if (pending.gold <= 0 && pending.gems <= 0) {
+    return { ok: false, reason: 'Ainda não há recursos acumulados para coletar!' };
+  }
+  state.gold += pending.gold;
+  state.gems += pending.gems;
+  state.lastBuildingCollect = Date.now();
+  saveState(state);
+  return { ok: true, gold: pending.gold, gems: pending.gems };
+}
+
+export function upgradeBuilding(state, buildingId) {
+  if ((state.level || 1) < BUILDINGS_UNLOCK_LEVEL) {
+    return { ok: false, reason: `Prédios desbloqueiam no Nível ${BUILDINGS_UNLOCK_LEVEL}!` };
+  }
+  const b = BUILDINGS.find(item => item.id === buildingId);
+  if (!b) return { ok: false, reason: 'Prédio inválido.' };
+  const lv = state.buildings?.[b.id] || 0;
+  if (lv >= b.maxLevel) return { ok: false, reason: 'Prédio já está no nível máximo!' };
+  const cost = getBuildingUpgradeCost(b, lv);
+  if (state.gold < cost) {
+    return { ok: false, reason: `Ouro insuficiente! Precisa de ${cost.toLocaleString('pt-BR')}G.` };
+  }
+  // Collect any accumulated income first so rate increase doesn't retroactively inflate old time
+  const pending = getPendingBuildingIncome(state);
+  if (pending.gold > 0 || pending.gems > 0) {
+    state.gold += pending.gold;
+    state.gems += pending.gems;
+  }
+  state.lastBuildingCollect = Date.now();
+  state.gold -= cost;
+  state.buildings[b.id] = lv + 1;
+  saveState(state);
+  return { ok: true, newLevel: lv + 1, autoCollected: pending };
+}
+
+// ==========================================
+// DYNAMIC MILESTONE ACHIEVEMENTS (Escalating Tiers)
+// ==========================================
+function computeTargetForTier(ach, tier) {
+  let target = ach.baseTarget;
+  for (let i = 0; i < tier; i++) {
+    const next = Math.round(target * (1 + ach.targetGrowth));
+    target = Math.max(target + 1, next);
+  }
+  const hardCap = ach.type === 'owned' ? CHARACTERS.length : ach.maxTarget;
+  if (hardCap && target > hardCap) return hardCap;
+  return target;
+}
+
+export function getAchievementState(state, ach) {
+  const tier = state.achievementTiers?.[ach.id] || 0;
+  const hardCap = ach.type === 'owned' ? CHARACTERS.length : ach.maxTarget;
+  const prevTarget = tier > 0 ? computeTargetForTier(ach, tier - 1) : 0;
+  const maxed = Boolean(hardCap && tier > 0 && prevTarget >= hardCap);
+
+  const target = computeTargetForTier(ach, tier);
+  const gems = Math.round(ach.baseGems * Math.pow(1 + ach.rewardGrowth, tier));
+  const gold = Math.round(ach.baseGold * Math.pow(1 + ach.rewardGrowth, tier));
+
+  let raw = 0;
+  if (ach.type === 'pulls') raw = state.totalPulls || 0;
+  else if (ach.type === 'battles') raw = state.totalVictories || 0;
+  else if (ach.type === 'level') raw = state.level || 1;
+  else if (ach.type === 'awaken') raw = Object.values(state.owned || {}).reduce((s, e) => s + (e.awake || 0), 0);
+  else if (ach.type === 'buildings') raw = Object.values(state.buildings || {}).reduce((s, lv) => s + lv, 0);
+  else if (ach.type === 'owned') raw = Object.keys(state.owned || {}).length;
+
+  return {
+    tier: tier + 1,
+    current: Math.min(raw, target),
+    target,
+    gems,
+    gold,
+    done: !maxed && raw >= target,
+    maxed,
+    growthPct: Math.round(ach.targetGrowth * 100),
+    desc: ach.descFmt(target),
+  };
+}
+
+export function countClaimableAchievements(state) {
+  return ACHIEVEMENTS.filter(a => getAchievementState(state, a).done).length;
+}
+
+export function claimAchievement(state, achId) {
+  const ach = ACHIEVEMENTS.find(a => a.id === achId);
+  if (!ach) return { ok: false, reason: 'Meta inválida.' };
+  const info = getAchievementState(state, ach);
+  if (info.maxed) return { ok: false, reason: 'Meta já completada ao máximo!' };
+  if (!info.done) return { ok: false, reason: 'Objetivo ainda não concluído!' };
+
+  if (!state.achievementTiers) state.achievementTiers = {};
+  state.achievementTiers[ach.id] = (state.achievementTiers[ach.id] || 0) + 1;
+  state.gems += info.gems;
+  state.gold += info.gold;
+  saveState(state);
+  return { ok: true, gems: info.gems, gold: info.gold, completedTier: info.tier };
 }

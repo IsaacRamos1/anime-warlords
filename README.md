@@ -1,6 +1,7 @@
 # Anime Warlords — Gacha RPG
 
 Um RPG gacha mobile-first de navegador inspirado nos clássicos de coleção e batalha por poder (*Monster Warlords*), feito em **HTML5 + CSS3 + JavaScript (ES Modules)** sem dependências externas.
+link do jogo: isaacramos1.github.io/anime-warlords/
 
 ## Destaques
 - **20 Personagens Colecionáveis (1★ a 6★)** distribuídas em 5 elementos (**Fogo**, **Água**, **Natureza**, **Luz** e **Trevas**).

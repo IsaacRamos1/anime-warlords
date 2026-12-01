@@ -2,7 +2,7 @@
 // ANIME WARLORDS — UI & Screen Controller
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=37';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=43';
 import {
   loadState, saveState, resetSave, xpForNextLevel, tickEnergy,
   getCharStats, getLevelUpCost, getTeamPower, getElementMultiplier,
@@ -11,7 +11,7 @@ import {
   ENERGY_REFILL_COSTS, getEnergyRefillInfo, refillEnergyWithGold,
   getBuildingUpgradeCost, getPendingBuildingIncome, collectBuildingIncome, upgradeBuilding,
   getAchievementState, countClaimableAchievements, claimAchievement
-} from './game.js?v=37';
+} from './game.js?v=43';
 import { sfx } from './sfx.js?v=33';
 import { ICONS, elIcon } from './icons.js?v=36';
 import { loadAssetBundle, hydrateGameAssets } from './assets.js?v=33';
@@ -967,7 +967,7 @@ function openCharModal(charId) {
   const isFeatured = state.featuredId === charId;
   const lvCost = getLevelUpCost(entry.level, c.rarity);
   const canFuse = entry.count >= 2;
-  const skillMult = c.skillMult || 1.4;
+  const skillMult = c.skillMult ?? 1.4;
   const skillDmg = Math.round(stats.atk * skillMult);
   const skillPct = Math.round(skillMult * 100);
 
@@ -994,10 +994,12 @@ function openCharModal(charId) {
           <span class="skill-tag-pill">${c.skillTag || 'Skill Elemental'}</span>
         </div>
         <div class="skill-dmg-banner">
-          <span class="skill-dmg-label">Dano da Skill (${el.name})</span>
+          <span class="skill-dmg-label">${skillMult > 0 ? `Dano da Skill (${el.name})` : `Ação Tática (${el.name})`}</span>
           <div>
-            <span class="skill-dmg-value">${fmt(skillDmg)}</span>
-            <span class="skill-dmg-mult">(${skillPct}% ATK)</span>
+            ${skillMult > 0
+              ? `<span class="skill-dmg-value">${fmt(skillDmg)}</span> <span class="skill-dmg-mult">(${skillPct}% ATK)</span>`
+              : `<span class="skill-dmg-value" style="font-size:13px;color:#38bdf8;">Suporte / Defesa</span> <span class="skill-dmg-mult">(Sem Dano)</span>`
+            }
           </div>
         </div>
         <div class="skill-desc-text">${c.skillDesc || 'Ataque elemental concentrado contra o inimigo.'}</div>
@@ -1182,18 +1184,22 @@ function startAutoBattle(stageId) {
       name: base.name,
       element: base.element,
       skill: base.skill,
-      skillMult: base.skillMult || 1.4,
+      skillMult: base.skillMult ?? 1.4,
       skillCritBonus: base.skillCritBonus || 0,
       skillHealPct: base.skillHealPct || 0,
       skillHealMode: base.skillHealMode || null,
       skillHealRatio: base.skillHealRatio || 0,
       skillRevivePct: base.skillRevivePct || 0,
+      skillEffects: Array.isArray(base.skillEffects) ? base.skillEffects : [],
       img: base.img,
       rarity: base.rarity,
       atk: stats.atk,
       def: stats.def,
       maxHp: stats.hp,
       hp: stats.hp,
+      shield: 0,
+      atkBuffPct: 0,
+      atkBuffTurns: 0,
       turns: 0,
     };
   });
@@ -1205,6 +1211,10 @@ function startAutoBattle(stageId) {
     maxHp: stage.hp,
     hp: stage.hp,
     atk: stage.atk,
+    defBreakPct: 0,
+    defBreakTurns: 0,
+    dotDmg: 0,
+    dotTurns: 0,
   };
 
   battleActive = true;
@@ -1315,16 +1325,118 @@ function startAutoBattle(stageId) {
       ally.turns += 1;
       const isSkillTurn = ally.turns % 2 === 1; // Triggers signature Skill every 2 turns (starting on turn 1!)
       const activeMult = isSkillTurn ? ally.skillMult : 1.0;
-      const critChance = 0.16 + (isSkillTurn ? ally.skillCritBonus : 0);
-      const isCrit = Math.random() < critChance;
-      const variance = 0.92 + Math.random() * 0.16;
-      const dmg = Math.max(1, Math.round(ally.atk * activeMult * mult * (isCrit ? 1.5 : 1) * variance));
-      enemy.hp = Math.max(0, enemy.hp - dmg);
+      const isTacticalNoDmg = isSkillTurn && activeMult <= 0;
+      const effects = isSkillTurn ? (ally.skillEffects || []) : [];
 
-      let healText = '';
-      if (isSkillTurn && ally.hp > 0) {
+      let extraCrit = isSkillTurn ? ally.skillCritBonus : 0;
+      let executeMult = 1.0;
+      let executeTriggered = false;
+      for (const ef of effects) {
+        if (ef.type === 'crit') extraCrit += Number(ef.value || 0);
+        if (ef.type === 'execute' && !isTacticalNoDmg && (enemy.hp / enemy.maxHp) <= (ef.threshold || 0.40)) {
+          executeMult += Number(ef.value || 0.35);
+          executeTriggered = true;
+        }
+      }
+
+      const atkBuffMult = 1 + (ally.atkBuffTurns > 0 ? ally.atkBuffPct : 0);
+      const defBreakMult = 1 + (enemy.defBreakTurns > 0 ? enemy.defBreakPct : 0);
+      const critChance = 0.16 + extraCrit;
+      const isCrit = !isTacticalNoDmg && Math.random() < critChance;
+      const variance = 0.92 + Math.random() * 0.16;
+      const dmg = isTacticalNoDmg
+        ? 0
+        : Math.max(1, Math.round(ally.atk * atkBuffMult * activeMult * mult * executeMult * defBreakMult * (isCrit ? 1.5 : 1) * variance));
+      if (dmg > 0) enemy.hp = Math.max(0, enemy.hp - dmg);
+
+      const updateAllyBar = (a, aIdx) => {
+        const fill = document.getElementById(`ally-${aIdx}`)?.querySelector('.hp-bar-fill');
+        if (fill) fill.style.width = `${Math.max(0, Math.round((a.hp / a.maxHp) * 100))}%`;
+      };
+
+      const fxNotes = [];
+      if (executeTriggered) fxNotes.push(`<span style="color:#f97316;">💥 EXECUÇÃO!</span>`);
+
+      // Modular Skill Effects
+      if (isSkillTurn && ally.hp > 0 && effects.length > 0) {
+        for (const ef of effects) {
+          const val = Number(ef.value || 0);
+          if (ef.type === 'lifesteal' && val > 0) {
+            const healed = Math.max(1, Math.round(dmg * val));
+            ally.hp = Math.min(ally.maxHp, ally.hp + healed);
+            updateAllyBar(ally, idx);
+            fxNotes.push(`<span style="color:#fb7185;">🩸 +${fmt(healed)} HP</span>`);
+          } else if (ef.type === 'shield' && val > 0) {
+            const sh = Math.max(1, Math.round(ally.maxHp * val));
+            ally.shield = Math.max(ally.shield, sh);
+            fxNotes.push(`<span style="color:#38bdf8;">🛡️ Escudo +${fmt(sh)}</span>`);
+          } else if (ef.type === 'atk_buff' && val > 0) {
+            const t = ef.turns || 2;
+            allies.forEach(a => {
+              if (a.hp > 0) {
+                a.atkBuffPct = Math.max(a.atkBuffPct, val);
+                a.atkBuffTurns = Math.max(a.atkBuffTurns, t);
+              }
+            });
+            fxNotes.push(`<span style="color:#facc15;">⚔️ Equipe +${Math.round(val * 100)}% ATK</span>`);
+          } else if (ef.type === 'def_break' && val > 0) {
+            const t = ef.turns || 2;
+            enemy.defBreakPct = Math.max(enemy.defBreakPct, val);
+            enemy.defBreakTurns = Math.max(enemy.defBreakTurns, t);
+            fxNotes.push(`<span style="color:#c084fc;">💔 Quebra DEF -${Math.round(val * 100)}%</span>`);
+          } else if (ef.type === 'dot' && val > 0) {
+            const t = ef.turns || 2;
+            const tick = Math.max(1, Math.round(ally.atk * val));
+            enemy.dotDmg = Math.max(enemy.dotDmg, tick);
+            enemy.dotTurns = Math.max(enemy.dotTurns, t);
+            fxNotes.push(`<span style="color:#fb923c;">🔥 Dano Contínuo (${fmt(tick)}/t)</span>`);
+          } else if (ef.type === 'heal_ally' && val > 0) {
+            const living = allies.filter(a => a.hp > 0);
+            living.sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp));
+            const tAlly = living[0];
+            if (tAlly) {
+              const healed = Math.round(tAlly.maxHp * val);
+              tAlly.hp = Math.min(tAlly.maxHp, tAlly.hp + healed);
+              updateAllyBar(tAlly, allies.indexOf(tAlly));
+              fxNotes.push(`<span style="color:#4ade80;">💚 Curou ${tAlly.name} +${fmt(healed)}</span>`);
+            }
+          } else if (ef.type === 'heal_team' && val > 0) {
+            allies.forEach((a, i) => {
+              if (a.hp > 0) {
+                a.hp = Math.min(a.maxHp, a.hp + Math.round(a.maxHp * val));
+                updateAllyBar(a, i);
+              }
+            });
+            fxNotes.push(`<span style="color:#4ade80;">💖 Cura Grupo +${Math.round(val * 100)}%</span>`);
+          } else if (ef.type === 'revive') {
+            let revivedName = null;
+            const fallen = allies.find(a => a.hp <= 0);
+            if (fallen) {
+              const fIdx = allies.indexOf(fallen);
+              fallen.hp = Math.max(1, Math.round(fallen.maxHp * (ef.revivePct || 0.35)));
+              document.getElementById(`ally-${fIdx}`)?.classList.remove('ko');
+              updateAllyBar(fallen, fIdx);
+              revivedName = fallen.name;
+            }
+            if (val > 0) {
+              allies.forEach((a, i) => {
+                if (a.hp > 0 && a.name !== revivedName) {
+                  a.hp = Math.min(a.maxHp, a.hp + Math.round(a.maxHp * val));
+                  updateAllyBar(a, i);
+                }
+              });
+            }
+            fxNotes.push(revivedName
+              ? `<span style="color:#38bdf8;">✨ RESSUSCITOU ${revivedName} + Cura!</span>`
+              : `<span style="color:#4ade80;">💖 Cura Grupo +${Math.round(val * 100)}%</span>`);
+          }
+        }
+      }
+
+      // Legacy heal fields (100% backward compatibility with existing characters)
+      let healText = fxNotes.length ? ` (${fxNotes.join(' • ')})` : '';
+      if (isSkillTurn && ally.hp > 0 && effects.length === 0) {
         if (ally.skillHealMode === 'lowest') {
-          // Lumi: heal the most injured living ally
           const living = allies.filter(a => a.hp > 0);
           living.sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp));
           const targetAlly = living[0];
@@ -1332,29 +1444,23 @@ function startAutoBattle(stageId) {
             const tIdx = allies.indexOf(targetAlly);
             const healed = Math.round(targetAlly.maxHp * ally.skillHealRatio);
             targetAlly.hp = Math.min(targetAlly.maxHp, targetAlly.hp + healed);
-            const fill = document.getElementById(`ally-${tIdx}`)?.querySelector('.hp-bar-fill');
-            if (fill) fill.style.width = `${Math.max(0, Math.round((targetAlly.hp / targetAlly.maxHp) * 100))}%`;
+            updateAllyBar(targetAlly, tIdx);
             healText = ` <span style="color:#4ade80;">(Curou ${targetAlly.name} +${fmt(healed)} HP!)</span>`;
           }
         } else if (ally.skillHealMode === 'team_revive') {
-          // Seraphina: heal ALL living allies + revive 1 fallen ally!
           let revivedName = null;
           const fallen = allies.find(a => a.hp <= 0);
           if (fallen && ally.skillRevivePct > 0) {
             const fIdx = allies.indexOf(fallen);
             fallen.hp = Math.max(1, Math.round(fallen.maxHp * ally.skillRevivePct));
-            const fEl = document.getElementById(`ally-${fIdx}`);
-            fEl?.classList.remove('ko');
-            const fFill = fEl?.querySelector('.hp-bar-fill');
-            if (fFill) fFill.style.width = `${Math.round((fallen.hp / fallen.maxHp) * 100)}%`;
+            document.getElementById(`ally-${fIdx}`)?.classList.remove('ko');
+            updateAllyBar(fallen, fIdx);
             revivedName = fallen.name;
           }
           allies.forEach((a, i) => {
             if (a.hp > 0 && a.name !== revivedName) {
-              const h = Math.round(a.maxHp * ally.skillHealRatio);
-              a.hp = Math.min(a.maxHp, a.hp + h);
-              const fill = document.getElementById(`ally-${i}`)?.querySelector('.hp-bar-fill');
-              if (fill) fill.style.width = `${Math.max(0, Math.round((a.hp / a.maxHp) * 100))}%`;
+              a.hp = Math.min(a.maxHp, a.hp + Math.round(a.maxHp * ally.skillHealRatio));
+              updateAllyBar(a, i);
             }
           });
           healText = revivedName
@@ -1363,35 +1469,46 @@ function startAutoBattle(stageId) {
         } else if (ally.skillHealPct > 0) {
           const healed = Math.round(ally.maxHp * ally.skillHealPct);
           ally.hp = Math.min(ally.maxHp, ally.hp + healed);
-          const allyElHeal = document.getElementById(`ally-${idx}`);
-          const fillHeal = allyElHeal?.querySelector('.hp-bar-fill');
-          if (fillHeal) fillHeal.style.width = `${Math.max(0, Math.round((ally.hp / ally.maxHp) * 100))}%`;
+          updateAllyBar(ally, idx);
           healText = ` <span style="color:#4ade80;">(+${fmt(healed)} HP)</span>`;
         }
       }
 
+      if (ally.atkBuffTurns > 0) {
+        ally.atkBuffTurns -= 1;
+        if (ally.atkBuffTurns === 0) ally.atkBuffPct = 0;
+      }
+
       const allyEl = document.getElementById(`ally-${idx}`);
       allyEl?.classList.add('attacking');
-      enemyImg?.classList.add('hit');
+      if (!isTacticalNoDmg) enemyImg?.classList.add('hit');
       setTimeout(() => {
         allyEl?.classList.remove('attacking');
         enemyImg?.classList.remove('hit');
       }, 220);
 
-      sfx.hit(isSkillTurn || mult > 1 || isCrit);
-      spawnFloatingDmg(
-        `-${fmt(dmg)}${isCrit ? ' CRIT!' : ''}`,
-        elColor,
-        isSkillTurn || isCrit
-      );
+      if (isTacticalNoDmg) {
+        sfx.click();
+      } else {
+        sfx.hit(isSkillTurn || mult > 1 || isCrit);
+        spawnFloatingDmg(
+          `-${fmt(dmg)}${isCrit ? ' CRIT!' : ''}`,
+          elColor,
+          isSkillTurn || isCrit
+        );
+      }
 
       if (enemyHpFill) enemyHpFill.style.width = `${Math.max(0, Math.round((enemy.hp / enemy.maxHp) * 100))}%`;
       if (enemyHpText) enemyHpText.textContent = `${fmt(enemy.hp)} / ${fmt(enemy.maxHp)}`;
       if (logEl) {
-        const moveTxt = isSkillTurn
-          ? `usou <strong style="color:${elColor};">${ally.skill}</strong>`
-          : `atacou`;
-        logEl.innerHTML = `<strong>${ally.name}</strong> ${moveTxt} e causou <strong style="color:${elColor};font-size:13px;">${fmt(dmg)}</strong>!${healText} ${label ? `<span style="color:#4ade80;margin-left:4px;">${label}</span>` : ''}`;
+        if (isTacticalNoDmg) {
+          logEl.innerHTML = `<strong>${ally.name}</strong> ativou <strong style="color:${elColor};">${ally.skill}</strong>!${healText}`;
+        } else {
+          const moveTxt = isSkillTurn
+            ? `usou <strong style="color:${elColor};">${ally.skill}</strong>`
+            : `atacou`;
+          logEl.innerHTML = `<strong>${ally.name}</strong> ${moveTxt} e causou <strong style="color:${elColor};font-size:13px;">${fmt(dmg)}</strong>!${healText} ${label ? `<span style="color:#4ade80;margin-left:4px;">${label}</span>` : ''}`;
+        }
       }
     } else {
       // Enemy attacks a random living ally
@@ -1400,7 +1517,13 @@ function startAutoBattle(stageId) {
       const targetIndex = allies.indexOf(target);
       const { mult } = getElementMultiplier(enemy.element, target.element);
       const mitigated = Math.max(12, enemy.atk - target.def * 0.35);
-      const dmg = Math.max(1, Math.round(mitigated * mult * (0.9 + Math.random() * 0.2)));
+      const rawDmg = Math.max(1, Math.round(mitigated * mult * (0.9 + Math.random() * 0.2)));
+      let absorbed = 0;
+      if (target.shield > 0) {
+        absorbed = Math.min(target.shield, rawDmg);
+        target.shield -= absorbed;
+      }
+      const dmg = Math.max(0, rawDmg - absorbed);
       target.hp = Math.max(0, target.hp - dmg);
 
       sfx.hit(false);
@@ -1410,8 +1533,26 @@ function startAutoBattle(stageId) {
         if (fill) fill.style.width = `${Math.max(0, Math.round((target.hp / target.maxHp) * 100))}%`;
         if (target.hp <= 0) allyEl.classList.add('ko');
       }
+
+      // Tick enemy debuffs & DoT at end of enemy turn
+      let dotNote = '';
+      if (enemy.defBreakTurns > 0) {
+        enemy.defBreakTurns -= 1;
+        if (enemy.defBreakTurns === 0) enemy.defBreakPct = 0;
+      }
+      if (enemy.dotTurns > 0 && enemy.hp > 0) {
+        enemy.dotTurns -= 1;
+        enemy.hp = Math.max(0, enemy.hp - enemy.dotDmg);
+        if (enemyHpFill) enemyHpFill.style.width = `${Math.max(0, Math.round((enemy.hp / enemy.maxHp) * 100))}%`;
+        if (enemyHpText) enemyHpText.textContent = `${fmt(enemy.hp)} / ${fmt(enemy.maxHp)}`;
+        spawnFloatingDmg(`-${fmt(enemy.dotDmg)} 🔥`, '#fb923c', false);
+        dotNote = ` <span style="color:#fb923c;">(🔥 Dano contínuo -${fmt(enemy.dotDmg)} no boss!)</span>`;
+        if (enemy.dotTurns === 0) enemy.dotDmg = 0;
+      }
+
       if (logEl) {
-        logEl.innerHTML = `<strong style="color:#fb7185;">${enemy.name}</strong> atacou <strong>${target.name}</strong> por <strong style="color:#fb7185;">${fmt(dmg)}</strong>!`;
+        const shieldNote = absorbed > 0 ? ` <span style="color:#38bdf8;">(🛡️ Escudo absorveu ${fmt(absorbed)}!)</span>` : '';
+        logEl.innerHTML = `<strong style="color:#fb7185;">${enemy.name}</strong> atacou <strong>${target.name}</strong> por <strong style="color:#fb7185;">${fmt(dmg)}</strong>!${shieldNote}${dotNote}`;
       }
     }
 
@@ -1770,7 +1911,7 @@ async function bootApp() {
   const fillEl = document.getElementById('boot-bar-fill');
   const pctEl = document.getElementById('boot-pct');
 
-  await loadAssetBundle('assets/bundle.pak?v=33', pct => {
+  await loadAssetBundle('assets/bundle.pak?v=42', pct => {
     if (fillEl) fillEl.style.width = `${pct}%`;
     if (pctEl) pctEl.textContent = `Carregando recursos... ${pct}%`;
   });

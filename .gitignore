@@ -5,12 +5,15 @@ __pycache__/
 generate_art.py
 generate_voices.py
 pack_assets.py
+vault_studio.py
+vault_studio.bat
 PROMPTS_ART.md
 jogar.bat
 
-# Protected media assets (local only, never uploaded to GitHub)
+# Protected media assets & unreleased character vault (local only, never uploaded to GitHub)
 assets/images/
 assets/voices/
+vault/
 
 # OS & logs
 .DS_Store

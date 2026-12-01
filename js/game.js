@@ -2,7 +2,7 @@
 // ANIME WARLORDS — State, Gacha & Mechanics
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=37';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=42';
 
 const SAVE_KEY = 'anime_warlords_save_v1';
 const ENERGY_REGEN_SECONDS = 25; // Fast & fun regen (1 energy every 25s)
@@ -34,6 +34,8 @@ export function createInitialState() {
     energyRefillDate: null,
     buildings: { gold_mine: 0, tavern: 0, crystal_shrine: 0 },
     lastBuildingCollect: Date.now(),
+    bankedBuildingGold: 0,
+    bankedBuildingGems: 0,
     achievementTiers: {},
     totalVictories: 0,
   };
@@ -60,6 +62,8 @@ export function loadState() {
     if (!cleanOwned[merged.featuredId]) merged.featuredId = merged.team[0];
     merged.buildings = { gold_mine: 0, tavern: 0, crystal_shrine: 0, ...(merged.buildings || {}) };
     if (!merged.lastBuildingCollect) merged.lastBuildingCollect = Date.now();
+    if (typeof merged.bankedBuildingGold !== 'number') merged.bankedBuildingGold = 0;
+    if (typeof merged.bankedBuildingGems !== 'number') merged.bankedBuildingGems = 0;
     if (!merged.achievementTiers || typeof merged.achievementTiers !== 'object') merged.achievementTiers = {};
     if (typeof merged.totalVictories !== 'number') merged.totalVictories = (merged.clearedStages || []).length;
     return merged;
@@ -388,9 +392,13 @@ export function getPendingBuildingIncome(state) {
     MAX_OFFLINE_HOURS,
     Math.max(0, (Date.now() - (state.lastBuildingCollect || Date.now())) / 3600000)
   );
-  const gold = Math.floor(goldPerHour * elapsedHours);
-  const gems = Math.floor(gemsPerHour * elapsedHours);
-  return { gold, gems, elapsedHours, goldPerHour, gemsPerHour, maxHours: MAX_OFFLINE_HOURS };
+  const maxGold = goldPerHour * MAX_OFFLINE_HOURS;
+  const maxGems = gemsPerHour * MAX_OFFLINE_HOURS;
+  const rawGold = (state.bankedBuildingGold || 0) + goldPerHour * elapsedHours;
+  const rawGems = (state.bankedBuildingGems || 0) + gemsPerHour * elapsedHours;
+  const gold = Math.floor(maxGold > 0 ? Math.min(rawGold, maxGold) : rawGold);
+  const gems = Math.floor(maxGems > 0 ? Math.min(rawGems, maxGems) : rawGems);
+  return { gold, gems, rawGold, rawGems, elapsedHours, goldPerHour, gemsPerHour, maxHours: MAX_OFFLINE_HOURS };
 }
 
 export function collectBuildingIncome(state) {
@@ -400,6 +408,9 @@ export function collectBuildingIncome(state) {
   }
   state.gold += pending.gold;
   state.gems += pending.gems;
+  // Keep fractional remainder toward next unit so nothing is wasted
+  state.bankedBuildingGold = Math.max(0, pending.rawGold - pending.gold);
+  state.bankedBuildingGems = Math.max(0, pending.rawGems - pending.gems);
   state.lastBuildingCollect = Date.now();
   saveState(state);
   return { ok: true, gold: pending.gold, gems: pending.gems };
@@ -417,17 +428,15 @@ export function upgradeBuilding(state, buildingId) {
   if (state.gold < cost) {
     return { ok: false, reason: `Ouro insuficiente! Precisa de ${cost.toLocaleString('pt-BR')}G.` };
   }
-  // Collect any accumulated income first so rate increase doesn't retroactively inflate old time
+  // Bank exact accumulated passive income (including fractions) BEFORE changing rates — never zeroes pending loot!
   const pending = getPendingBuildingIncome(state);
-  if (pending.gold > 0 || pending.gems > 0) {
-    state.gold += pending.gold;
-    state.gems += pending.gems;
-  }
+  state.bankedBuildingGold = pending.rawGold;
+  state.bankedBuildingGems = pending.rawGems;
   state.lastBuildingCollect = Date.now();
   state.gold -= cost;
   state.buildings[b.id] = lv + 1;
   saveState(state);
-  return { ok: true, newLevel: lv + 1, autoCollected: pending };
+  return { ok: true, newLevel: lv + 1 };
 }
 
 // ==========================================

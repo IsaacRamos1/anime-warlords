@@ -323,26 +323,6 @@ export const CHARACTERS = [
     img: 'assets/images/char_hikari.jpg',
     facePos: '48% 22%',
   },
-  /* Desabilitada temporariamente:
-  {
-    id: 'nyx',
-    name: 'Nyx',
-    title: 'Rainha do Eclipse',
-    rarity: 6,
-    element: 'dark',
-    atk: 72,
-    def: 48,
-    hp: 355,
-    skill: 'Coroa do Eclipse Eterno',
-    skillMult: 1.95,
-    skillCritBonus: 0.30,
-    skillTag: 'Eclipse +30% Crit',
-    skillDesc: 'Invoca o eclipse absoluto sobre o inimigo, esmagando-o com dano sombrio supremo (+30% crítico).',
-    quote: 'Ajoelhe-se diante da noite eterna... você me pertence agora.',
-    img: 'assets/images/char_nyx.jpg',
-    facePos: '59% 16%',
-  },
-  */
   {
     id: 'raika',
     name: 'Raika',

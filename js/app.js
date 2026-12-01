@@ -2,13 +2,14 @@
 // ANIME WARLORDS — UI & Screen Controller
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, GACHA_COSTS } from './data.js?v=27';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, GACHA_COSTS } from './data.js?v=35';
 import {
   loadState, saveState, resetSave, xpForNextLevel, tickEnergy,
   getCharStats, getLevelUpCost, getTeamPower, getElementMultiplier,
   performGacha, levelUpChar, awakenChar, toggleTeamMember,
-  autoOptimizeTeam, runQuickQuest, claimDailyGift, completeStageVictory
-} from './game.js?v=28';
+  autoOptimizeTeam, runQuickQuest, claimDailyGift, completeStageVictory,
+  ENERGY_REFILL_COSTS, getEnergyRefillInfo, refillEnergyWithGold
+} from './game.js?v=35';
 import { sfx } from './sfx.js?v=33';
 import { ICONS, elIcon } from './icons.js?v=11';
 import { loadAssetBundle, hydrateGameAssets } from './assets.js?v=33';
@@ -324,6 +325,69 @@ function handleDailyGift() {
   showToast(`🎁 Presente recebido: +${res.gems} Gemas, +${fmt(res.gold)} Ouro e Energia cheia!`);
   updateHUD();
   renderScreen();
+}
+
+function openEnergyRefillModal(notice = '') {
+  const info = getEnergyRefillInfo(state);
+  const isFull = state.energy >= state.maxEnergy;
+  const canAfford = info.cost !== null && state.gold >= info.cost;
+
+  const tiersHtml = ENERGY_REFILL_COSTS.map((c, idx) => {
+    const done = idx < info.used;
+    const current = idx === info.used;
+    return `
+      <div style="padding:5px 4px;border-radius:8px;text-align:center;font-size:11px;font-weight:800;
+        background:${current ? 'rgba(250,204,21,0.18)' : '#0f172a'};
+        border:1px solid ${current ? '#facc15' : '#334155'};
+        color:${done ? '#64748b' : current ? '#fde047' : '#cbd5e1'};
+        text-decoration:${done ? 'line-through' : 'none'};">
+        ${idx + 1}ª<br/>${fmt(c)}G
+      </div>
+    `;
+  }).join('');
+
+  openModal(`
+    <div class="modal-box" style="text-align:center;">
+      <button class="modal-close" id="close-refill">✕</button>
+      <h3 style="color:#fde047;margin-bottom:6px;">${ICONS.energy} Recarregar Energia</h3>
+      ${notice ? `<div style="font-size:12px;color:#fb7185;font-weight:700;margin-bottom:8px;">${notice}</div>` : ''}
+      <div style="background:#0f172a;border-radius:12px;padding:10px;margin-bottom:10px;">
+        <div style="font-size:13px;color:#e2e8f0;">
+          Energia atual: <strong style="color:#fde047;">${state.energy}/${state.maxEnergy}</strong> → <strong style="color:#4ade80;">${state.maxEnergy}/${state.maxEnergy}</strong>
+        </div>
+        <div style="font-size:11px;color:#94a3b8;margin-top:4px;">
+          Recargas hoje: <strong style="color:#fff;">${info.used} / ${info.max}</strong> (reseta todo dia)
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:12px;">
+        ${tiersHtml}
+      </div>
+
+      <button class="btn btn-gold" id="btn-confirm-refill" style="width:100%;" ${isFull || !info.canRefillMore || !canAfford ? 'disabled' : ''}>
+        ${isFull
+          ? 'Energia já está cheia!'
+          : !info.canRefillMore
+            ? 'Limite diário atingido (4/4)'
+            : `${ICONS.gold} Encher Energia (${fmt(info.cost)}G)`
+        }
+      </button>
+    </div>
+  `);
+
+  document.getElementById('close-refill').onclick = closeModal;
+  document.getElementById('btn-confirm-refill').onclick = () => {
+    const res = refillEnergyWithGold(state);
+    if (!res.ok) {
+      showToast(res.reason);
+      return;
+    }
+    sfx.upgrade();
+    updateHUD();
+    closeModal();
+    renderScreen();
+    showToast(`Energia recarregada (${state.energy}/${state.maxEnergy}) por ${fmt(res.cost)}G!`);
+  };
 }
 
 function openOptionsModal() {
@@ -916,7 +980,7 @@ function startAutoBattle(stageId) {
   const stage = STAGES.find(s => s.id === stageId);
   if (!stage) return;
   if (state.energy < stage.energyCost) {
-    showToast(`Energia insuficiente! Precisa de ⚡${stage.energyCost}.`);
+    openEnergyRefillModal(`Energia insuficiente para ${stage.code} (precisa de ${stage.energyCost}).`);
     return;
   }
 
@@ -1320,6 +1384,11 @@ document.querySelectorAll('.nav-btn').forEach(btn => {
 document.getElementById('btn-mute').addEventListener('click', () => {
   const muted = sfx.toggleMute();
   document.getElementById('btn-mute').innerHTML = muted ? ICONS.soundOff : ICONS.soundOn;
+});
+
+document.getElementById('btn-energy-refill').addEventListener('click', () => {
+  sfx.click();
+  openEnergyRefillModal();
 });
 
 // Start cozy fantasy BGM automatically on first user gesture (browser autoplay rule)

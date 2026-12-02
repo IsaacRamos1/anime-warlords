@@ -2,19 +2,21 @@
 // ANIME WARLORDS — UI & Screen Controller
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=45';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=46';
 import {
   loadState, saveState, resetSave, xpForNextLevel, tickEnergy,
   getCharStats, getLevelUpCost, getTeamPower, getElementMultiplier,
-  performGacha, levelUpChar, awakenChar, toggleTeamMember,
+  performGacha, levelUpChar, awakenChar, awakenAllChars, toggleTeamMember,
   autoOptimizeTeam, runQuickQuest, claimDailyGift, completeStageVictory,
   ENERGY_REFILL_COSTS, getEnergyRefillInfo, refillEnergyWithGold,
   getBuildingUpgradeCost, getPendingBuildingIncome, collectBuildingIncome, upgradeBuilding,
-  getAchievementState, countClaimableAchievements, claimAchievement
-} from './game.js?v=44';
+  getAchievementState, countClaimableAchievements, claimAchievement,
+  getPrestigeDamageMult, getPrestigeResetCost, getScaledStage, performPrestigeReset,
+  getUnderworldBossState, completeUnderworldVictory
+} from './game.js?v=50';
 import { sfx } from './sfx.js?v=33';
 import { ICONS, elIcon } from './icons.js?v=36';
-import { loadAssetBundle, hydrateGameAssets } from './assets.js?v=33';
+import { loadAssetBundle, hydrateGameAssets, resolveAsset } from './assets.js?v=33';
 
 let state = loadState();
 let currentTab = 'home';
@@ -72,7 +74,7 @@ function updateHUD() {
   if (questsNavBtn) {
     const claimableCount = countClaimableAchievements(state);
     const pending = getPendingBuildingIncome(state);
-    const buildingsUnlocked = (state.level || 1) >= BUILDINGS_UNLOCK_LEVEL;
+    const buildingsUnlocked = (state.level || 1) >= BUILDINGS_UNLOCK_LEVEL || (state.prestigeResets || 0) > 0;
     const hasAlert = claimableCount > 0 || (buildingsUnlocked && (pending.gold >= 50 || pending.gems >= 1));
     let dot = questsNavBtn.querySelector('.nav-dot');
     if (hasAlert && !dot) {
@@ -897,6 +899,7 @@ function renderCollection() {
           </div>
         `;
       }
+      const charPower = getCharStats(c.id, entry).power;
       return `
         <div class="col-card-wrap" data-char-id="${c.id}">
           <div class="col-card rarity-${c.rarity}">
@@ -906,17 +909,27 @@ function renderCollection() {
             ${entry.awake > 0 ? `<span class="awake-badge">+${entry.awake}</span>` : ''}
             <div class="stars-bar">${starsStr(c.rarity)}</div>
           </div>
-          <div class="col-card-count">x${entry.count}</div>
+          <div class="col-card-count" style="display:flex;align-items:center;justify-content:center;gap:5px;">
+            <span>x${entry.count}</span>
+            <span style="color:#fb923c;display:inline-flex;align-items:center;gap:1px;">${ICONS.sword}${fmt(charPower)}</span>
+          </div>
           <div class="col-card-name">${c.name} <small style="color:#fde047;">Lv.${entry.level}</small></div>
         </div>
       `;
     }).join('');
 
+  const totalDupes = Object.values(state.owned || {}).reduce((s, e) => s + Math.max(0, (e.count || 1) - 1), 0);
+
   screenEl.innerHTML = `
     <div class="screen-pad">
       <div class="section-title">
         <h2>${ICONS.cards} Coleção (${ownedCount}/${CHARACTERS.length})</h2>
-        <button class="btn btn-gold btn-sm" id="btn-col-auto">${ICONS.energy} Auto-Time</button>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button class="btn btn-purple btn-sm" id="btn-col-fuse-all" ${totalDupes > 0 ? '' : 'disabled'} title="Fundir todas as cartas repetidas">
+            ${ICONS.summon} Fundir${totalDupes > 0 ? ` (${totalDupes})` : ''}
+          </button>
+          <button class="btn btn-gold btn-sm" id="btn-col-auto">${ICONS.energy} Auto-Time</button>
+        </div>
       </div>
 
       <div class="filter-bar">
@@ -942,6 +955,18 @@ function renderCollection() {
       renderCollection();
     };
   });
+
+  document.getElementById('btn-col-fuse-all').onclick = () => {
+    const res = awakenAllChars(state);
+    if (!res.ok) {
+      showToast(res.reason, 'error');
+      return;
+    }
+    sfx.upgrade();
+    showToast(`${res.totalMerges} fusões realizadas em ${res.charsMerged} personagem(ns)!`, 'success');
+    updateHUD();
+    renderCollection();
+  };
 
   document.getElementById('btn-col-auto').onclick = () => {
     autoOptimizeTeam(state);
@@ -1096,11 +1121,17 @@ function renderBattle() {
     </button>
   `).join('');
 
-  const stagesHtml = chapterStages.map(st => {
+  const resets = state.prestigeResets || 0;
+  const dmgBonusPct = resets * 25;
+  const resetCost = getPrestigeResetCost(state);
+
+  const stagesHtml = chapterStages.map(rawSt => {
+    const st = getScaledStage(rawSt, state);
     const unlocked = st.id <= state.maxUnlockedStage;
     const cleared = state.clearedStages.includes(st.id);
     const el = ELEMENTS[st.element];
-    const ratio = myPower / st.power;
+    const scaledPower = Math.round(st.power * (1 + resets * 0.16));
+    const ratio = (myPower * getPrestigeDamageMult(state)) / scaledPower;
     const diffColor = ratio >= 1.05 ? '#4ade80' : ratio >= 0.75 ? '#facc15' : '#fb7185';
     const diffText = ratio >= 1.05 ? 'Favorável' : ratio >= 0.75 ? 'Equilibrado' : 'Difícil';
 
@@ -1116,7 +1147,7 @@ function renderBattle() {
           </div>
           <div class="stage-name">${st.enemyName}</div>
           <div class="stage-meta">
-            Poder Inimigo: <strong style="color:${diffColor};">${fmt(st.power)} (${diffText})</strong>
+            Poder Inimigo: <strong style="color:${diffColor};">${fmt(scaledPower)} (${diffText})</strong>
           </div>
           <div class="stage-rewards">
             ${ICONS.gold} ${fmt(st.rewardGold)}G • ${ICONS.gem} ${st.rewardGems}${!cleared ? ` (+${st.firstClearGems} 1ª vez!)` : ''} • ${ICONS.energy}${st.energyCost}
@@ -1137,6 +1168,16 @@ function renderBattle() {
         <span style="font-size:12px;color:#fb923c;font-weight:800;">Seu Poder: ${fmt(myPower)}</span>
       </div>
 
+      <div style="background:linear-gradient(135deg,rgba(147,51,234,0.22),rgba(15,23,42,0.92));border:1.5px solid rgba(192,132,252,0.45);border-radius:14px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;">
+        <div style="font-size:11px;line-height:1.45;">
+          <div style="font-weight:900;color:#e9d5ff;font-size:12px;">🔄 Renascimento #${resets} ${dmgBonusPct > 0 ? `<span style="color:#4ade80;">(+${dmgBonusPct}% Dano)</span>` : ''}</div>
+          <div style="color:#cbd5e1;">Monstros: <strong style="color:#fb7185;">+${resets * 18}% HP / +${resets * 14}% ATK</strong> • Sem limite de nível!</div>
+        </div>
+        <button class="btn btn-purple btn-sm" id="btn-open-prestige" style="white-space:nowrap;">
+          💎 Resetar (${fmt(resetCost)})
+        </button>
+      </div>
+
       <div class="chapter-tabs">${chapterTabsHtml}</div>
 
       <div style="font-size:11px;color:#cbd5e1;display:flex;justify-content:space-between;align-items:center;">
@@ -1148,6 +1189,8 @@ function renderBattle() {
     </div>
   `;
 
+  document.getElementById('btn-open-prestige').onclick = openPrestigeModal;
+
   screenEl.querySelectorAll('[data-chapter-id]').forEach(btn => {
     btn.onclick = () => {
       activeChapter = Number(btn.dataset.chapterId);
@@ -1157,13 +1200,154 @@ function renderBattle() {
   });
 
   screenEl.querySelectorAll('[data-stage-id]').forEach(btn => {
-    btn.onclick = () => startAutoBattle(Number(btn.dataset.stageId));
+    btn.onclick = () => startAutoBattle(Number(btn.dataset.stageId), false);
   });
 }
 
-function startAutoBattle(stageId) {
-  const stage = STAGES.find(s => s.id === stageId);
-  if (!stage) return;
+function openPrestigeModal() {
+  const resets = state.prestigeResets || 0;
+  const cost = getPrestigeResetCost(state);
+  const nextBonus = (resets + 1) * 25;
+  const canAfford = (state.gems || 0) >= cost;
+  sfx.click();
+
+  openModal(`
+    <div class="modal-box">
+      <button class="modal-close" id="close-prestige">✕</button>
+      <h3 style="color:#e9d5ff;font-size:18px;margin-bottom:6px;">🔄 Renascimento (Prestige #${resets + 1})</h3>
+      <p style="font-size:12px;color:#cbd5e1;line-height:1.5;margin-bottom:10px;">
+        Recomece a campanha mais forte! Você ganha um <strong style="color:#4ade80;">buff permanente de +25% de Dano</strong> (total após reset: <strong style="color:#4ade80;">+${nextBonus}% Dano</strong>), enquanto os monstros da aba Batalha ficam levemente mais fortes (+18% HP / +14% ATK).
+      </p>
+      <div style="background:#0f172a;border:1px solid #334155;border-radius:12px;padding:10px;font-size:12px;line-height:1.7;margin-bottom:12px;">
+        <div style="color:#4ade80;font-weight:800;">✅ O que PERMANECE salvo:</div>
+        <div style="color:#cbd5e1;">• Renda Passiva (nível de todos os Prédios + ouro/gemas acumulados)</div>
+        <div style="color:#cbd5e1;">• Estado atual do Underworld Boss (Nível ${state.underworldBoss?.level || 1})</div>
+        <div style="color:#cbd5e1;">• Todas as suas personagens, cópias, fusões e diamantes restantes</div>
+        <div style="color:#fb7185;font-weight:800;margin-top:6px;">🔄 O que RESETA:</div>
+        <div style="color:#cbd5e1;">• Campanha volta para 1-1 (com bônus de 1ª vitória renovado!)</div>
+        <div style="color:#cbd5e1;">• Nível da conta e das personagens volta ao Nv. 1 (sem level cap!)</div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <button class="btn btn-ghost" id="btn-prestige-cancel">Cancelar</button>
+        <button class="btn btn-purple" id="btn-prestige-confirm" ${canAfford ? '' : 'disabled'}>
+          💎 Renascer (${fmt(cost)})
+        </button>
+      </div>
+    </div>
+  `);
+
+  document.getElementById('close-prestige').onclick = closeModal;
+  document.getElementById('btn-prestige-cancel').onclick = closeModal;
+  document.getElementById('btn-prestige-confirm').onclick = () => {
+    const res = performPrestigeReset(state);
+    if (!res.ok) {
+      showToast(res.reason, 'error');
+      return;
+    }
+    sfx.victory();
+    closeModal();
+    updateHUD();
+    showToast(`🔄 Renascimento #${res.resets}! Buff permanente: +${res.dmgBonusPct}% Dano!`, 'success');
+    renderScreen();
+  };
+}
+
+// ==========================================
+// 4B. UNDERWORLD BOSS SCREEN
+// ==========================================
+function renderUnderworld() {
+  const boss = getUnderworldBossState(state);
+  const el = ELEMENTS[boss.element];
+  const myPower = getTeamPower(state);
+  const dmgBonusPct = (state.prestigeResets || 0) * 25;
+  const bossImg = resolveAsset(boss.img);
+
+  screenEl.innerHTML = `
+    <div class="screen-pad">
+      <div class="section-title">
+        <h2>${ICONS.boss} Underworld Boss</h2>
+        <span style="font-size:12px;color:#fb7185;font-weight:800;">Derrotas: ${boss.kills}</span>
+      </div>
+
+      <div style="background:linear-gradient(180deg,rgba(127,29,29,0.42) 0%,rgba(9,13,22,0.96) 100%);border:2px solid #e11d48;border-radius:18px;overflow:hidden;box-shadow:0 0 24px rgba(225,29,72,0.28);">
+        <div style="position:relative;aspect-ratio:16/11;overflow:hidden;background:#020617;">
+          <img src="${bossImg}" alt="${boss.name}" style="width:100%;height:100%;object-fit:cover;object-position:50% 25%;" />
+          <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(2,6,23,0.1) 35%,rgba(9,13,22,0.95) 100%);"></div>
+          <div style="position:absolute;top:10px;left:10px;display:flex;gap:6px;align-items:center;">
+            <span style="background:#e11d48;color:#fff;font-size:11px;font-weight:900;padding:3px 9px;border-radius:99px;">NÍVEL ${boss.level}</span>
+            <span style="background:rgba(15,23,42,0.88);border:1px solid ${el.color};color:${el.color};font-size:11px;font-weight:800;padding:3px 9px;border-radius:99px;">${elIcon(boss.element)} ${el.name}</span>
+          </div>
+          <div style="position:absolute;bottom:10px;left:12px;right:12px;">
+            <div style="font-size:18px;font-weight:900;color:#fff;text-shadow:0 2px 8px #000;">${boss.name}</div>
+            <div style="font-size:11px;color:#fda4af;font-style:italic;margin-top:2px;">"${boss.adaptation}"</div>
+          </div>
+        </div>
+
+        <div style="padding:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">
+            <div style="background:#0f172a;border:1px solid #334155;border-radius:10px;padding:8px;text-align:center;">
+              <div style="font-size:10px;color:#94a3b8;font-weight:700;">HP DO CHEFE</div>
+              <div style="font-size:15px;font-weight:900;color:#fb7185;">${fmt(boss.hp)}</div>
+            </div>
+            <div style="background:#0f172a;border:1px solid #334155;border-radius:10px;padding:8px;text-align:center;">
+              <div style="font-size:10px;color:#94a3b8;font-weight:700;">ATAQUE DO CHEFE</div>
+              <div style="font-size:15px;font-weight:900;color:#fb923c;">${fmt(boss.atk)}</div>
+            </div>
+          </div>
+
+          <div style="background:#0f172a;border:1px solid #334155;border-radius:12px;padding:10px;margin-bottom:12px;">
+            <div style="font-size:11px;font-weight:800;color:#fde047;margin-bottom:6px;">🎁 Recompensas por Vitória (Nv. ${boss.level})</div>
+            <div style="display:flex;flex-wrap:wrap;gap:10px;font-size:12px;font-weight:800;">
+              <span style="color:#facc15;">${ICONS.energy} +${boss.rewardEnergy} Energia</span>
+              <span style="color:#4ade80;">${ICONS.gold} +${fmt(boss.rewardGold)}G</span>
+              <span style="color:#38bdf8;">${ICONS.gem} +${fmt(boss.rewardGems)}</span>
+              <span style="color:#cbd5e1;">${ICONS.star} +${fmt(boss.rewardXp)} XP</span>
+            </div>
+          </div>
+
+          <button class="btn btn-danger" id="btn-fight-underworld" style="width:100%;padding:12px;font-size:14px;">
+            Desafiar Chefe (${boss.energyCost} ${ICONS.energy})
+          </button>
+
+          <div style="margin-top:10px;font-size:11px;color:#94a3b8;text-align:center;line-height:1.45;">
+            A cada derrota, Malakor aprende com seu time, renasce mais forte e adapta seu elemento.<br/>
+            <strong style="color:#e9d5ff;">Progresso mantido após Renascimento!</strong>
+            ${dmgBonusPct > 0 ? `<br/><span style="color:#4ade80;font-weight:800;">Buff de Renascimento ativo: +${dmgBonusPct}% Dano!</span>` : ''}
+          </div>
+        </div>
+      </div>
+
+      <div style="margin-top:10px;text-align:center;font-size:12px;color:#cbd5e1;">
+        Poder da sua Equipe: <strong style="color:#fb923c;">${fmt(myPower)}</strong>
+      </div>
+    </div>
+  `;
+
+  document.getElementById('btn-fight-underworld').onclick = () => startAutoBattle(null, true);
+}
+
+function startAutoBattle(stageId, isUnderworld = false) {
+  let stage;
+  if (isUnderworld) {
+    const ub = getUnderworldBossState(state);
+    stage = {
+      id: 'underworld',
+      code: `SUBMUNDO Nv.${ub.level}`,
+      name: 'Trono do Abismo',
+      enemyName: ub.name,
+      element: ub.element,
+      img: resolveAsset(ub.img),
+      hp: ub.hp,
+      atk: ub.atk,
+      energyCost: ub.energyCost,
+      isUnderworld: true,
+    };
+  } else {
+    const rawStage = STAGES.find(s => s.id === stageId);
+    if (!rawStage) return;
+    stage = getScaledStage(rawStage, state);
+  }
+
   if (state.energy < stage.energyCost) {
     openEnergyRefillModal(`Energia insuficiente para ${stage.code} (precisa de ${stage.energyCost}).`);
     return;
@@ -1184,6 +1368,7 @@ function startAutoBattle(stageId) {
       name: base.name,
       element: base.element,
       skill: base.skill,
+      skillTag: base.skillTag || 'Skill Elemental',
       skillMult: base.skillMult ?? 1.4,
       skillCritBonus: base.skillCritBonus || 0,
       skillHealPct: base.skillHealPct || 0,
@@ -1191,6 +1376,7 @@ function startAutoBattle(stageId) {
       skillHealRatio: base.skillHealRatio || 0,
       skillRevivePct: base.skillRevivePct || 0,
       skillEffects: Array.isArray(base.skillEffects) ? base.skillEffects : [],
+      skillStolen: false,
       img: base.img,
       rarity: base.rarity,
       atk: stats.atk,
@@ -1211,11 +1397,29 @@ function startAutoBattle(stageId) {
     maxHp: stage.hp,
     hp: stage.hp,
     atk: stage.atk,
+    shield: 0,
+    atkBuffPct: 0,
+    atkBuffTurns: 0,
+    turns: 0,
     defBreakPct: 0,
     defBreakTurns: 0,
     dotDmg: 0,
     dotTurns: 0,
+    stolenSkill: null,
   };
+
+  // Underworld Boss Mechanic: Malakor steals 1 skill from a random heroine for the entire battle!
+  if (stage.isUnderworld && allies.length > 0) {
+    const victim = allies[Math.floor(Math.random() * allies.length)];
+    victim.skillStolen = true;
+    enemy.stolenSkill = {
+      fromName: victim.name,
+      name: victim.skill,
+      tag: victim.skillTag,
+      mult: victim.skillMult <= 0 ? 0 : Math.min(1.45, Math.max(1.1, Number((victim.skillMult * 0.85).toFixed(2)))),
+      effects: victim.skillEffects || [],
+    };
+  }
 
   battleActive = true;
 
@@ -1224,8 +1428,9 @@ function startAutoBattle(stageId) {
     const alliesHtml = allies.map((a, i) => {
       const pct = Math.max(0, Math.round((a.hp / a.maxHp) * 100));
       return `
-        <div class="ally-fighter ${a.hp <= 0 ? 'ko' : ''}" id="ally-${i}">
-          <div class="rarity-${a.rarity}" style="border-radius:11px;padding:2px;">
+        <div class="ally-fighter ${a.hp <= 0 ? 'ko' : ''}" id="ally-${i}" style="position:relative;">
+          ${a.skillStolen ? `<div style="position:absolute;top:-6px;left:50%;transform:translateX(-50%);z-index:3;background:#e11d48;color:#fff;font-size:8px;font-weight:900;padding:1px 5px;border-radius:99px;white-space:nowrap;box-shadow:0 2px 6px rgba(225,29,72,0.7);">SKILL ROUBADA</div>` : ''}
+          <div class="rarity-${a.rarity}" style="border-radius:11px;padding:2px;${a.skillStolen ? 'box-shadow:0 0 12px rgba(225,29,72,0.8);' : ''}">
             <div class="img-clip square"><img class="face-focus" src="${a.img}" alt="${a.name}" style="${faceStyle(CHAR_MAP[a.id], 1.42)}" /></div>
           </div>
           <div style="font-size:10px;font-weight:800;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
@@ -1237,6 +1442,14 @@ function startAutoBattle(stageId) {
         </div>
       `;
     }).join('');
+
+    const stolenAlertHtml = enemy.stolenSkill ? `
+      <div id="stolen-skill-alert" style="margin-top:8px;padding:7px 10px;border-radius:10px;background:linear-gradient(90deg,rgba(225,29,72,0.32),rgba(147,51,234,0.32));border:1.5px solid #fb7185;font-size:11px;color:#ffe4e6;text-align:center;line-height:1.35;box-shadow:0 0 14px rgba(225,29,72,0.35);">
+        <strong style="color:#fda4af;">SKILL ROUBADA DE ${enemy.stolenSkill.fromName.toUpperCase()}:</strong><br/>
+        <span style="color:#fde047;font-weight:900;">${enemy.stolenSkill.name}</span>
+        <span style="color:#cbd5e1;">(${enemy.stolenSkill.tag})</span>
+      </div>
+    ` : '';
 
     openModal(`
       <div class="arena-box">
@@ -1257,13 +1470,20 @@ function startAutoBattle(stageId) {
             <div class="hp-bar-fill" id="enemy-hp-fill" style="width:${enemyPct}%;"></div>
             <div class="hp-bar-text" id="enemy-hp-text">${fmt(enemy.hp)} / ${fmt(enemy.maxHp)}</div>
           </div>
+          ${stolenAlertHtml}
         </div>
 
-        <div class="battle-log" id="battle-log">⚔️ A batalha começou! Auto-combate ativo...</div>
+        <div class="battle-log" id="battle-log">${enemy.stolenSkill
+          ? `<strong style="color:#fb7185;">${enemy.name}</strong> roubou <strong style="color:#fde047;">${enemy.stolenSkill.name}</strong> de <strong>${enemy.stolenSkill.fromName}</strong> para toda a batalha!`
+          : '⚔️ A batalha começou! Auto-combate ativo...'}</div>
 
         <div class="arena-allies">${alliesHtml}</div>
       </div>
     `, false);
+
+    if (enemy.stolenSkill) {
+      showToast(`Malakor roubou "${enemy.stolenSkill.name}" de ${enemy.stolenSkill.fromName}!`, 'error');
+    }
 
     document.getElementById('btn-speed').onclick = () => {
       battleSpeed = battleSpeed === 1 ? 2 : 1;
@@ -1323,7 +1543,7 @@ function startAutoBattle(stageId) {
       const { mult, label } = getElementMultiplier(ally.element, enemy.element);
       const elColor = ELEMENTS[ally.element].color;
       ally.turns += 1;
-      const isSkillTurn = ally.turns % 2 === 1; // Triggers signature Skill every 2 turns (starting on turn 1!)
+      const isSkillTurn = !ally.skillStolen && (ally.turns % 2 === 1); // Triggers signature Skill every 2 turns (unless stolen!)
       const activeMult = isSkillTurn ? ally.skillMult : 1.0;
       const isTacticalNoDmg = isSkillTurn && activeMult <= 0;
       const effects = isSkillTurn ? (ally.skillEffects || []) : [];
@@ -1341,12 +1561,19 @@ function startAutoBattle(stageId) {
 
       const atkBuffMult = 1 + (ally.atkBuffTurns > 0 ? ally.atkBuffPct : 0);
       const defBreakMult = 1 + (enemy.defBreakTurns > 0 ? enemy.defBreakPct : 0);
+      const prestigeMult = getPrestigeDamageMult(state);
       const critChance = 0.16 + extraCrit;
       const isCrit = !isTacticalNoDmg && Math.random() < critChance;
       const variance = 0.92 + Math.random() * 0.16;
-      const dmg = isTacticalNoDmg
+      const rawAllyDmg = isTacticalNoDmg
         ? 0
-        : Math.max(1, Math.round(ally.atk * atkBuffMult * activeMult * mult * executeMult * defBreakMult * (isCrit ? 1.5 : 1) * variance));
+        : Math.max(1, Math.round(ally.atk * prestigeMult * atkBuffMult * activeMult * mult * executeMult * defBreakMult * (isCrit ? 1.5 : 1) * variance));
+      let bossShieldAbsorbed = 0;
+      if (rawAllyDmg > 0 && enemy.shield > 0) {
+        bossShieldAbsorbed = Math.min(enemy.shield, rawAllyDmg);
+        enemy.shield -= bossShieldAbsorbed;
+      }
+      const dmg = Math.max(0, rawAllyDmg - bossShieldAbsorbed);
       if (dmg > 0) enemy.hp = Math.max(0, enemy.hp - dmg);
 
       const updateAllyBar = (a, aIdx) => {
@@ -1513,20 +1740,73 @@ function startAutoBattle(stageId) {
     } else {
       // Enemy attacks a random living ally
       turnIdx = 0;
+      enemy.turns += 1;
       const target = aliveAllies[Math.floor(Math.random() * aliveAllies.length)];
       const targetIndex = allies.indexOf(target);
       const { mult } = getElementMultiplier(enemy.element, target.element);
-      const mitigated = Math.max(12, enemy.atk - target.def * 0.35);
-      const rawDmg = Math.max(1, Math.round(mitigated * mult * (0.9 + Math.random() * 0.2)));
+      const useStolen = Boolean(enemy.stolenSkill && enemy.turns % 2 === 1);
+      const stolenMult = useStolen ? enemy.stolenSkill.mult : 1.0;
+      const bossNoDmg = useStolen && stolenMult <= 0;
+      const bossAtkMult = 1 + (enemy.atkBuffTurns > 0 ? enemy.atkBuffPct : 0);
+
+      let bossCritBonus = 0;
+      let bossExecMult = 1.0;
+      let bossDefPierce = 1.0;
+      const bossFxNotes = [];
+      if (useStolen) {
+        for (const ef of (enemy.stolenSkill.effects || [])) {
+          if (ef.type === 'crit') bossCritBonus += Number(ef.value || 0.2);
+          if (ef.type === 'execute' && (target.hp / target.maxHp) <= 0.40) bossExecMult += 0.25;
+          if (ef.type === 'def_break') bossDefPierce = 1.22;
+        }
+      }
+
+      const bossCrit = !bossNoDmg && bossCritBonus > 0 && Math.random() < (0.12 + bossCritBonus);
+      const mitigated = Math.max(12, enemy.atk * bossAtkMult - target.def * 0.35);
+      const rawDmg = bossNoDmg
+        ? 0
+        : Math.max(1, Math.round(mitigated * stolenMult * bossExecMult * bossDefPierce * (bossCrit ? 1.35 : 1) * mult * (0.9 + Math.random() * 0.2)));
       let absorbed = 0;
-      if (target.shield > 0) {
+      if (rawDmg > 0 && target.shield > 0) {
         absorbed = Math.min(target.shield, rawDmg);
         target.shield -= absorbed;
       }
       const dmg = Math.max(0, rawDmg - absorbed);
       target.hp = Math.max(0, target.hp - dmg);
 
-      sfx.hit(false);
+      if (useStolen) {
+        for (const ef of (enemy.stolenSkill.effects || [])) {
+          if (ef.type === 'lifesteal' && dmg > 0) {
+            const h = Math.max(1, Math.round(dmg * 0.30));
+            enemy.hp = Math.min(enemy.maxHp, enemy.hp + h);
+            bossFxNotes.push(`🩸 +${fmt(h)} HP`);
+          } else if (ef.type === 'shield') {
+            const sh = Math.round(enemy.maxHp * 0.12);
+            enemy.shield = Math.max(enemy.shield, sh);
+            bossFxNotes.push(`🛡️ Escudo +${fmt(sh)}`);
+          } else if (ef.type === 'atk_buff') {
+            enemy.atkBuffPct = 0.18;
+            enemy.atkBuffTurns = 2;
+            bossFxNotes.push(`⚔️ +18% ATK`);
+          } else if (ef.type === 'heal_ally' || ef.type === 'heal_team' || ef.type === 'revive') {
+            const h = Math.round(enemy.maxHp * 0.08);
+            enemy.hp = Math.min(enemy.maxHp, enemy.hp + h);
+            bossFxNotes.push(`💚 Curou +${fmt(h)} HP`);
+          } else if (ef.type === 'dot' && target.hp > 0) {
+            const burn = Math.max(4, Math.round(enemy.atk * 0.18));
+            target.hp = Math.max(0, target.hp - burn);
+            bossFxNotes.push(`🔥 Queimadura -${fmt(burn)}`);
+          }
+        }
+        if (enemyHpFill) enemyHpFill.style.width = `${Math.max(0, Math.round((enemy.hp / enemy.maxHp) * 100))}%`;
+        if (enemyHpText) enemyHpText.textContent = `${fmt(enemy.hp)} / ${fmt(enemy.maxHp)}`;
+      }
+      if (enemy.atkBuffTurns > 0) {
+        enemy.atkBuffTurns -= 1;
+        if (enemy.atkBuffTurns === 0) enemy.atkBuffPct = 0;
+      }
+
+      sfx.hit(useStolen && !bossNoDmg);
       const allyEl = document.getElementById(`ally-${targetIndex}`);
       if (allyEl) {
         const fill = allyEl.querySelector('.hp-bar-fill');
@@ -1552,7 +1832,14 @@ function startAutoBattle(stageId) {
 
       if (logEl) {
         const shieldNote = absorbed > 0 ? ` <span style="color:#38bdf8;">(🛡️ Escudo absorveu ${fmt(absorbed)}!)</span>` : '';
-        logEl.innerHTML = `<strong style="color:#fb7185;">${enemy.name}</strong> atacou <strong>${target.name}</strong> por <strong style="color:#fb7185;">${fmt(dmg)}</strong>!${shieldNote}${dotNote}`;
+        const bossFxTxt = bossFxNotes.length ? ` <span style="color:#fda4af;">(${bossFxNotes.join(' • ')})</span>` : '';
+        if (useStolen && bossNoDmg) {
+          logEl.innerHTML = `<strong style="color:#fb7185;">${enemy.name}</strong> usou a skill roubada <strong style="color:#fde047;">${enemy.stolenSkill.name}</strong>!${bossFxTxt}${dotNote}`;
+        } else if (useStolen) {
+          logEl.innerHTML = `<strong style="color:#fb7185;">${enemy.name}</strong> usou <strong style="color:#fde047;">${enemy.stolenSkill.name}</strong> (roubada!) em <strong>${target.name}</strong> por <strong style="color:#fb7185;">${fmt(dmg)}</strong>${bossCrit ? ' CRIT!' : ''}!${bossFxTxt}${shieldNote}${dotNote}`;
+        } else {
+          logEl.innerHTML = `<strong style="color:#fb7185;">${enemy.name}</strong> atacou <strong>${target.name}</strong> por <strong style="color:#fb7185;">${fmt(dmg)}</strong>!${shieldNote}${dotNote}`;
+        }
       }
     }
 
@@ -1564,6 +1851,34 @@ function startAutoBattle(stageId) {
     sfx.setBgmMode('lobby');
     if (won) {
       sfx.victory();
+      if (stage.isUnderworld) {
+        const rew = completeUnderworldVictory(state);
+        updateHUD();
+        openModal(`
+          <div class="modal-box" style="text-align:center;">
+            <div>${ICONS.trophy}</div>
+            <h2 style="color:#fb7185;margin:4px 0;">CHEFE DO SUBMUNDO DERROTADO!</h2>
+            <p style="font-size:12px;color:#cbd5e1;margin-bottom:10px;">
+              Você venceu <strong>${stage.enemyName} (Nv. ${rew.defeatedLevel})</strong>!<br/>
+              <span style="color:#fda4af;">Ele aprendeu com a derrota e renasceu no <strong>Nível ${rew.nextLevel}</strong>!</span>
+            </p>
+            <div style="background:#0f172a;border-radius:12px;padding:12px;margin-bottom:12px;font-size:13px;line-height:1.9;">
+              <div>${ICONS.energy} Energia: <strong style="color:#facc15;">+${fmt(rew.energyEarned)}</strong></div>
+              <div>${ICONS.gold} Ouro: <strong style="color:#4ade80;">+${fmt(rew.goldEarned)}G</strong></div>
+              <div>${ICONS.gem} Diamantes: <strong style="color:#38bdf8;">+${fmt(rew.gemsEarned)}</strong></div>
+              <div>${ICONS.star} Experiência: <strong>+${fmt(rew.xpEarned)} XP</strong></div>
+              ${rew.leveledUp ? '<div style="color:#fde047;font-weight:900;margin-top:4px;">SUBIU DE NÍVEL! (+50 Gemas &amp; Energia Cheia!)</div>' : ''}
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <button class="btn btn-ghost" id="btn-vic-back">Voltar</button>
+              <button class="btn btn-danger" id="btn-vic-uw-next">Desafiar Nv.${rew.nextLevel}</button>
+            </div>
+          </div>
+        `);
+        document.getElementById('btn-vic-back').onclick = () => { closeModal(); renderScreen(); };
+        document.getElementById('btn-vic-uw-next').onclick = () => startAutoBattle(null, true);
+        return;
+      }
       const rew = completeStageVictory(state, stage.id);
       updateHUD();
       const nextStage = STAGES.find(s => s.id === stage.id + 1);
@@ -1623,7 +1938,7 @@ function renderQuests() {
   const today = new Date().toISOString().slice(0, 10);
   const dailyAvailable = state.dailyBonusClaimedDate !== today;
   const claimableAch = countClaimableAchievements(state);
-  const buildingsUnlocked = (state.level || 1) >= BUILDINGS_UNLOCK_LEVEL;
+  const buildingsUnlocked = (state.level || 1) >= BUILDINGS_UNLOCK_LEVEL || (state.prestigeResets || 0) > 0;
   const pending = getPendingBuildingIncome(state);
   const hasBuildingLoot = buildingsUnlocked && (pending.gold >= 1 || pending.gems >= 1);
 
@@ -1856,6 +2171,7 @@ function renderScreen() {
   else if (currentTab === 'gacha') renderGacha();
   else if (currentTab === 'collection') renderCollection();
   else if (currentTab === 'battle') renderBattle();
+  else if (currentTab === 'underworld') renderUnderworld();
   else if (currentTab === 'quests') renderQuests();
 }
 
@@ -1911,7 +2227,7 @@ async function bootApp() {
   const fillEl = document.getElementById('boot-bar-fill');
   const pctEl = document.getElementById('boot-pct');
 
-  await loadAssetBundle('assets/bundle.pak?v=45', pct => {
+  await loadAssetBundle('assets/bundle.pak?v=46', pct => {
     if (fillEl) fillEl.style.width = `${pct}%`;
     if (pctEl) pctEl.textContent = `Carregando recursos... ${pct}%`;
   });

@@ -2,7 +2,8 @@
 // ANIME WARLORDS — State, Gacha & Mechanics
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=46';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=53';
+import { generateSessionToken, generateTransferCode, scheduleCloudSave } from './cloud.js?v=52';
 
 const SAVE_KEY = 'anime_warlords_save_v1';
 const ENERGY_REGEN_SECONDS = 25; // Fast & fun regen (1 energy every 25s)
@@ -10,6 +11,9 @@ const ENERGY_REGEN_SECONDS = 25; // Fast & fun regen (1 energy every 25s)
 export function createInitialState() {
   return {
     playerName: 'Comandante',
+    sessionToken: generateSessionToken(),
+    transferCode: generateTransferCode(),
+    cloudRevision: 0,
     level: 1,
     xp: 0,
     gold: 1500,
@@ -43,47 +47,70 @@ export function createInitialState() {
   };
 }
 
+export function sanitizeLoadedState(parsed) {
+  const base = createInitialState();
+  const merged = { ...base, ...(parsed || {}) };
+  if (!merged.sessionToken || typeof merged.sessionToken !== 'string') {
+    merged.sessionToken = generateSessionToken();
+  }
+  if (!merged.transferCode || typeof merged.transferCode !== 'string') {
+    merged.transferCode = generateTransferCode();
+  }
+  if (typeof merged.cloudRevision !== 'number' || merged.cloudRevision < 0) {
+    merged.cloudRevision = 0;
+  }
+  // Sanitize owned & team in case roster changed
+  const cleanOwned = {};
+  for (const [id, data] of Object.entries(merged.owned || {})) {
+    if (CHAR_MAP[id]) cleanOwned[id] = data;
+  }
+  if (Object.keys(cleanOwned).length === 0) {
+    cleanOwned.hana = { count: 1, level: 1, awake: 0 };
+  }
+  merged.owned = cleanOwned;
+  merged.team = (merged.team || []).filter(id => cleanOwned[id]).slice(0, 4);
+  if (merged.team.length === 0) merged.team = [Object.keys(cleanOwned)[0]];
+  if (!cleanOwned[merged.featuredId]) merged.featuredId = merged.team[0];
+  merged.buildings = { gold_mine: 0, tavern: 0, crystal_shrine: 0, ...(merged.buildings || {}) };
+  if (!merged.lastBuildingCollect) merged.lastBuildingCollect = Date.now();
+  if (typeof merged.bankedBuildingGold !== 'number') merged.bankedBuildingGold = 0;
+  if (typeof merged.bankedBuildingGems !== 'number') merged.bankedBuildingGems = 0;
+  if (!merged.achievementTiers || typeof merged.achievementTiers !== 'object') merged.achievementTiers = {};
+  if (typeof merged.totalVictories !== 'number') merged.totalVictories = (merged.clearedStages || []).length;
+  if (!merged.underworldBoss || typeof merged.underworldBoss !== 'object') {
+    merged.underworldBoss = { level: 1, kills: 0 };
+  } else {
+    merged.underworldBoss.level = Math.max(1, Number(merged.underworldBoss.level) || 1);
+    merged.underworldBoss.kills = Math.max(0, Number(merged.underworldBoss.kills) || 0);
+  }
+  if (typeof merged.prestigeResets !== 'number' || merged.prestigeResets < 0) merged.prestigeResets = 0;
+  return merged;
+}
+
 export function loadState() {
   try {
     const raw = localStorage.getItem(SAVE_KEY);
-    if (!raw) return createInitialState();
+    if (!raw) {
+      const fresh = createInitialState();
+      localStorage.setItem(SAVE_KEY, JSON.stringify(fresh));
+      return fresh;
+    }
     const parsed = JSON.parse(raw);
-    const base = createInitialState();
-    const merged = { ...base, ...parsed };
-    // Sanitize owned & team in case roster changed
-    const cleanOwned = {};
-    for (const [id, data] of Object.entries(merged.owned || {})) {
-      if (CHAR_MAP[id]) cleanOwned[id] = data;
+    const hadSession = Boolean(parsed?.sessionToken && parsed?.transferCode);
+    const clean = sanitizeLoadedState(parsed);
+    if (!hadSession) {
+      localStorage.setItem(SAVE_KEY, JSON.stringify(clean));
     }
-    if (Object.keys(cleanOwned).length === 0) {
-      cleanOwned.hana = { count: 1, level: 1, awake: 0 };
-    }
-    merged.owned = cleanOwned;
-    merged.team = (merged.team || []).filter(id => cleanOwned[id]).slice(0, 4);
-    if (merged.team.length === 0) merged.team = [Object.keys(cleanOwned)[0]];
-    if (!cleanOwned[merged.featuredId]) merged.featuredId = merged.team[0];
-    merged.buildings = { gold_mine: 0, tavern: 0, crystal_shrine: 0, ...(merged.buildings || {}) };
-    if (!merged.lastBuildingCollect) merged.lastBuildingCollect = Date.now();
-    if (typeof merged.bankedBuildingGold !== 'number') merged.bankedBuildingGold = 0;
-    if (typeof merged.bankedBuildingGems !== 'number') merged.bankedBuildingGems = 0;
-    if (!merged.achievementTiers || typeof merged.achievementTiers !== 'object') merged.achievementTiers = {};
-    if (typeof merged.totalVictories !== 'number') merged.totalVictories = (merged.clearedStages || []).length;
-    if (!merged.underworldBoss || typeof merged.underworldBoss !== 'object') {
-      merged.underworldBoss = { level: 1, kills: 0 };
-    } else {
-      merged.underworldBoss.level = Math.max(1, Number(merged.underworldBoss.level) || 1);
-      merged.underworldBoss.kills = Math.max(0, Number(merged.underworldBoss.kills) || 0);
-    }
-    if (typeof merged.prestigeResets !== 'number' || merged.prestigeResets < 0) merged.prestigeResets = 0;
-    return merged;
+    return clean;
   } catch {
     return createInitialState();
   }
 }
 
-export function saveState(state) {
+export function saveState(state, skipCloud = false) {
   try {
     localStorage.setItem(SAVE_KEY, JSON.stringify(state));
+    if (!skipCloud) scheduleCloudSave(state);
   } catch (e) {
     console.warn('Could not save state:', e);
   }

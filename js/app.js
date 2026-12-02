@@ -2,9 +2,9 @@
 // ANIME WARLORDS — UI & Screen Controller
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=46';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=53';
 import {
-  loadState, saveState, resetSave, xpForNextLevel, tickEnergy,
+  loadState, saveState, resetSave, sanitizeLoadedState, xpForNextLevel, tickEnergy,
   getCharStats, getLevelUpCost, getTeamPower, getElementMultiplier,
   performGacha, levelUpChar, awakenChar, awakenAllChars, toggleTeamMember,
   autoOptimizeTeam, runQuickQuest, claimDailyGift, completeStageVictory,
@@ -13,10 +13,14 @@ import {
   getAchievementState, countClaimableAchievements, claimAchievement,
   getPrestigeDamageMult, getPrestigeResetCost, getScaledStage, performPrestigeReset,
   getUnderworldBossState, completeUnderworldVictory
-} from './game.js?v=50';
+} from './game.js?v=52';
 import { sfx } from './sfx.js?v=33';
-import { ICONS, elIcon } from './icons.js?v=36';
+import { ICONS, elIcon } from './icons.js?v=51';
 import { loadAssetBundle, hydrateGameAssets, resolveAsset } from './assets.js?v=33';
+import {
+  isCloudConfigured, cloudStatus, pushCloudSave, loadCloudByCode,
+  syncCloudByToken, rotateCloudCode, generateTransferCode
+} from './cloud.js?v=52';
 
 let state = loadState();
 let currentTab = 'home';
@@ -2164,6 +2168,215 @@ function renderQuests() {
 }
 
 // ==========================================
+// 6. ACCOUNT & CLOUD SAVE SCREEN
+// ==========================================
+let showSessionToken = false;
+
+async function copyTextSafe(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    return true;
+  }
+}
+
+function renderAccount() {
+  const configured = isCloudConfigured();
+  const maskedToken = showSessionToken
+    ? state.sessionToken
+    : `${state.sessionToken.slice(0, 6)}••••••••••••${state.sessionToken.slice(-4)}`;
+
+  let statusColor = '#94a3b8';
+  let statusText = 'Modo Local (configure SUPABASE_URL e SUPABASE_ANON_KEY em js/cloud.js)';
+  if (configured) {
+    if (cloudStatus.state === 'synced') {
+      const hhmm = cloudStatus.lastSyncAt ? new Date(cloudStatus.lastSyncAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '';
+      statusColor = '#4ade80';
+      statusText = `Nuvem Sincronizada (Rev. #${state.cloudRevision || 0}${hhmm ? ` • ${hhmm}` : ''})`;
+    } else if (cloudStatus.state === 'saving') {
+      statusColor = '#38bdf8';
+      statusText = 'Salvando progresso na nuvem...';
+    } else if (cloudStatus.state === 'conflict') {
+      statusColor = '#fb7185';
+      statusText = 'Conta aberta em outro dispositivo! Recarregue da nuvem para continuar aqui.';
+    } else if (cloudStatus.state === 'error') {
+      statusColor = '#fb923c';
+      statusText = cloudStatus.lastError || 'Erro temporário na nuvem.';
+    } else {
+      statusColor = '#fde047';
+      statusText = `Pronto para sincronizar (Rev. #${state.cloudRevision || 0})`;
+    }
+  }
+
+  screenEl.innerHTML = `
+    <div class="screen-pad">
+      <div class="section-title">
+        <h2>${ICONS.user} Conta &amp; Nuvem</h2>
+        <span style="font-size:11px;color:#94a3b8;font-weight:700;">Nv. ${state.level} • ${Object.keys(state.owned).length}/${CHARACTERS.length}</span>
+      </div>
+
+      <!-- CLOUD STATUS -->
+      <div style="background:#0f172a;border:1.5px solid ${statusColor}55;border-radius:14px;padding:11px 12px;margin-bottom:12px;">
+        <div style="font-size:11px;font-weight:900;color:${statusColor};margin-bottom:4px;">● ${statusText}</div>
+        <div style="display:flex;gap:8px;margin-top:8px;">
+          <button class="btn btn-primary btn-sm" id="btn-cloud-push" style="flex:1;" ${configured ? '' : 'disabled'}>
+            Salvar na Nuvem
+          </button>
+          <button class="btn btn-ghost btn-sm" id="btn-cloud-pull" style="flex:1;" ${configured ? '' : 'disabled'}>
+            Sincronizar da Nuvem
+          </button>
+        </div>
+      </div>
+
+      <!-- TRANSFER CODE -->
+      <div style="background:linear-gradient(135deg,rgba(56,189,248,0.14),rgba(15,23,42,0.95));border:1.5px solid rgba(56,189,248,0.45);border-radius:14px;padding:12px;margin-bottom:12px;">
+        <div style="font-size:11px;font-weight:800;color:#7dd3fc;text-transform:uppercase;letter-spacing:0.6px;">Código de Transferência</div>
+        <div style="font-size:11px;color:#cbd5e1;margin-top:2px;">Use este código para carregar seu progresso em outro celular ou PC.</div>
+        <div style="margin:10px 0;padding:10px;border-radius:10px;background:#020617;border:1px solid #334155;text-align:center;font-family:monospace;font-size:20px;font-weight:900;letter-spacing:2px;color:#fde047;">
+          ${state.transferCode}
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <button class="btn btn-gold btn-sm" id="btn-copy-code">Copiar Código</button>
+          <button class="btn btn-ghost btn-sm" id="btn-rotate-code">Gerar Novo Código</button>
+        </div>
+      </div>
+
+      <!-- SESSION TOKEN -->
+      <div style="background:#0f172a;border:1px solid #334155;border-radius:14px;padding:12px;margin-bottom:12px;">
+        <div style="font-size:11px;font-weight:800;color:#cbd5e1;text-transform:uppercase;letter-spacing:0.6px;">Token de Sessão</div>
+        <div style="font-size:11px;color:#94a3b8;margin-top:2px;">Identificador único usado para vincular seu progresso no banco de dados.</div>
+        <div style="margin:8px 0;padding:8px 10px;border-radius:9px;background:#020617;border:1px solid #334155;font-family:monospace;font-size:11px;color:#e2e8f0;word-break:break-all;">
+          ${maskedToken}
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <button class="btn btn-ghost btn-sm" id="btn-toggle-token">${showSessionToken ? 'Ocultar Token' : 'Mostrar Token'}</button>
+          <button class="btn btn-ghost btn-sm" id="btn-copy-token">Copiar Token</button>
+        </div>
+      </div>
+
+      <!-- INSERT CODE TO LOAD -->
+      <div style="background:linear-gradient(135deg,rgba(147,51,234,0.18),rgba(15,23,42,0.95));border:1.5px solid rgba(192,132,252,0.45);border-radius:14px;padding:12px;">
+        <div style="font-size:12px;font-weight:900;color:#e9d5ff;margin-bottom:4px;">Inserir Código (Carregar Progresso)</div>
+        <div style="font-size:11px;color:#cbd5e1;margin-bottom:8px;">Digite o código de outro dispositivo para baixar sua conta aqui.</div>
+        <div style="display:flex;gap:8px;">
+          <input id="input-transfer-code" type="text" placeholder="Ex: AW-7K9M-4X2P" autocomplete="off"
+            style="flex:1;background:#020617;border:1px solid #475569;border-radius:10px;color:#fff;padding:9px 10px;font-family:monospace;font-size:13px;font-weight:800;text-transform:uppercase;" />
+          <button class="btn btn-purple btn-sm" id="btn-load-code" style="white-space:nowrap;">Carregar</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  document.getElementById('btn-copy-code').onclick = async () => {
+    await copyTextSafe(state.transferCode);
+    sfx.click();
+    showToast('Código copiado!');
+  };
+
+  document.getElementById('btn-copy-token').onclick = async () => {
+    await copyTextSafe(state.sessionToken);
+    sfx.click();
+    showToast('Token de sessão copiado!');
+  };
+
+  document.getElementById('btn-toggle-token').onclick = () => {
+    showSessionToken = !showSessionToken;
+    sfx.click();
+    renderAccount();
+  };
+
+  document.getElementById('btn-rotate-code').onclick = async () => {
+    if (!confirm('Gerar um novo código? O código antigo deixará de funcionar.')) return;
+    const newCode = generateTransferCode();
+    if (isCloudConfigured()) {
+      const res = await rotateCloudCode(state, newCode);
+      if (!res.ok && res.error !== 'Conta ainda não salva na nuvem.') {
+        showToast(res.error || 'Erro ao atualizar código na nuvem.', 'error');
+        return;
+      }
+    }
+    state.transferCode = newCode;
+    saveState(state);
+    sfx.upgrade();
+    showToast(`Novo código gerado: ${newCode}`, 'success');
+    renderAccount();
+  };
+
+  document.getElementById('btn-cloud-push').onclick = async () => {
+    sfx.click();
+    const res = await pushCloudSave(state, () => { if (currentTab === 'account') renderAccount(); });
+    if (res.ok) {
+      saveState(state, true);
+      showToast(`Progresso salvo na nuvem (Rev. #${state.cloudRevision})!`, 'success');
+    } else if (res.conflict) {
+      showToast('Esta conta foi atualizada em outro dispositivo! Clique em Sincronizar da Nuvem.', 'error');
+    } else {
+      showToast(res.error || 'Falha ao salvar na nuvem.', 'error');
+    }
+    if (currentTab === 'account') renderAccount();
+  };
+
+  document.getElementById('btn-cloud-pull').onclick = async () => {
+    sfx.click();
+    const res = await syncCloudByToken(state.sessionToken);
+    if (res.ok && res.save_data) {
+      state = sanitizeLoadedState({
+        ...res.save_data,
+        sessionToken: res.session_token,
+        transferCode: res.transfer_code,
+        cloudRevision: res.revision,
+      });
+      saveState(state, true);
+      updateHUD();
+      sfx.victory();
+      showToast(`Progresso sincronizado da nuvem (Rev. #${state.cloudRevision})!`, 'success');
+      renderAccount();
+    } else if (res.not_found) {
+      showToast('Nenhum save encontrado na nuvem ainda. Clique em Salvar na Nuvem!', 'error');
+    } else {
+      showToast(res.error || 'Erro ao sincronizar.', 'error');
+    }
+  };
+
+  document.getElementById('btn-load-code').onclick = async () => {
+    const code = document.getElementById('input-transfer-code').value.trim().toUpperCase();
+    if (!code) {
+      showToast('Digite um código de transferência.', 'error');
+      return;
+    }
+    if (!isCloudConfigured()) {
+      showToast('Configure o Supabase em js/cloud.js para carregar códigos da nuvem.', 'error');
+      return;
+    }
+    if (!confirm(`Carregar o progresso do código "${code}" neste dispositivo? O progresso local atual será substituído.`)) return;
+    sfx.click();
+    const res = await loadCloudByCode(code);
+    if (!res.ok || !res.save_data) {
+      showToast(res.error || 'Código não encontrado na nuvem.', 'error');
+      return;
+    }
+    state = sanitizeLoadedState({
+      ...res.save_data,
+      sessionToken: res.session_token,
+      transferCode: res.transfer_code,
+      cloudRevision: res.revision,
+    });
+    saveState(state, true);
+    updateHUD();
+    sfx.victory();
+    showToast(`Progresso carregado! Bem-vindo de volta, ${state.playerName}!`, 'success');
+    renderAccount();
+  };
+}
+
+// ==========================================
 // ROUTER & INIT
 // ==========================================
 function renderScreen() {
@@ -2173,6 +2386,7 @@ function renderScreen() {
   else if (currentTab === 'battle') renderBattle();
   else if (currentTab === 'underworld') renderUnderworld();
   else if (currentTab === 'quests') renderQuests();
+  else if (currentTab === 'account') renderAccount();
 }
 
 // Hydrate static HUD & Bottom Nav SVG Icons
@@ -2227,12 +2441,27 @@ async function bootApp() {
   const fillEl = document.getElementById('boot-bar-fill');
   const pctEl = document.getElementById('boot-pct');
 
-  await loadAssetBundle('assets/bundle.pak?v=46', pct => {
+  await loadAssetBundle('assets/bundle.pak?v=53', pct => {
     if (fillEl) fillEl.style.width = `${pct}%`;
     if (pctEl) pctEl.textContent = `Carregando recursos... ${pct}%`;
   });
 
   hydrateGameAssets(CHARACTERS, STAGES);
+
+  // Auto-sync from cloud on startup if configured (pulls newer revision from other device!)
+  if (isCloudConfigured() && state.sessionToken) {
+    const syncRes = await syncCloudByToken(state.sessionToken);
+    if (syncRes.ok && syncRes.save_data && (syncRes.revision || 0) > (state.cloudRevision || 0)) {
+      state = sanitizeLoadedState({
+        ...syncRes.save_data,
+        sessionToken: syncRes.session_token,
+        transferCode: syncRes.transfer_code,
+        cloudRevision: syncRes.revision,
+      });
+      saveState(state, true);
+    }
+  }
+
   updateHUD();
   renderScreen();
 }

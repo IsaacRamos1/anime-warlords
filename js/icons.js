@@ -49,6 +49,8 @@ export const ICONS = {
 
   star: `<svg class="rpg-ico" viewBox="0 0 24 24" fill="none"><polygon points="12,3 14.8,8.7 21,9.6 16.5,14 17.6,20.2 12,17.2 6.4,20.2 7.5,14 3,9.6 9.2,8.7" fill="#facc15" stroke="#fef08a" stroke-width="1.2" stroke-linejoin="round"/></svg>`,
 
+  user: `<svg class="rpg-ico" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="8.2" r="3.8" stroke="currentColor" stroke-width="1.9" fill="currentColor" fill-opacity=".18"/><path d="M4.8 20c.8-3.8 3.6-5.8 7.2-5.8s6.4 2 7.2 5.8" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>`,
+
   fire: `<svg class="rpg-ico el" viewBox="0 0 24 24" fill="none"><path d="M12.5 2.5c.8 3.6-2.5 5.4-2.5 8.2 0 1.4 1 2.5 2.3 2.5 1.8 0 2.7-1.6 2.5-3.4 2.5 1.6 4.2 4.2 4.2 7 0 3.4-2.9 5.7-7 5.7S5 20.1 5 16.5c0-3.7 2.8-6.4 5.2-8.9.9-1 1.7-2.6 2.3-5.1z" fill="#fb7185" stroke="#fde047" stroke-width="1.3" stroke-linejoin="round"/></svg>`,
 
   water: `<svg class="rpg-ico el" viewBox="0 0 24 24" fill="none"><path d="M12 2.8C12 2.8 5.5 10.2 5.5 14.8a6.5 6.5 0 0013 0C18.5 10.2 12 2.8 12 2.8z" fill="#38bdf8" stroke="#bae6fd" stroke-width="1.4" stroke-linejoin="round"/><path d="M9.2 15.2a2.8 2.8 0 002.6 2.6" stroke="#e0f2fe" stroke-width="1.6" stroke-linecap="round"/></svg>`,

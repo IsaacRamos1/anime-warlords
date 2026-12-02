@@ -262,19 +262,38 @@ h1, h2, h3, .featured-name, .art-lightbox-caption h3, .gacha-hero-banner h3 {
 
 /* ---------- BOTTOM NAV ---------- */
 .bottom-nav {
-  display: grid;
-  grid-template-columns: repeat(6, 1fr);
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(250, 204, 21, 0.45) rgba(15, 23, 42, 0.7);
   background: linear-gradient(180deg, #1e293b 0%, #090d16 100%);
   border-top: 2px solid #334155;
   flex-shrink: 0;
   z-index: 20;
 }
 
+.bottom-nav::-webkit-scrollbar {
+  height: 4px;
+}
+.bottom-nav::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.7);
+}
+.bottom-nav::-webkit-scrollbar-thumb {
+  background: rgba(250, 204, 21, 0.45);
+  border-radius: 99px;
+}
+
 .nav-btn {
+  flex: 0 0 76px;
+  scroll-snap-align: center;
   background: transparent;
   border: none;
   color: #94a3b8;
-  padding: 8px 2px 9px;
+  padding: 8px 4px 7px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -285,7 +304,7 @@ h1, h2, h3, .featured-name, .art-lightbox-caption h3, .gacha-hero-banner h3 {
 }
 
 .nav-btn .nav-ico { font-size: 18px; line-height: 1; }
-.nav-btn .nav-lbl { font-size: 9px; font-weight: 700; letter-spacing: -0.2px; }
+.nav-btn .nav-lbl { font-size: 10px; font-weight: 700; white-space: nowrap; }
 
 .nav-btn.active {
   color: #fde047;

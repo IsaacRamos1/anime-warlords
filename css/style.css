@@ -263,7 +263,7 @@ h1, h2, h3, .featured-name, .art-lightbox-caption h3, .gacha-hero-banner h3 {
 /* ---------- BOTTOM NAV ---------- */
 .bottom-nav {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(6, 1fr);
   background: linear-gradient(180deg, #1e293b 0%, #090d16 100%);
   border-top: 2px solid #334155;
   flex-shrink: 0;
@@ -284,8 +284,8 @@ h1, h2, h3, .featured-name, .art-lightbox-caption h3, .gacha-hero-banner h3 {
   position: relative;
 }
 
-.nav-btn .nav-ico { font-size: 19px; line-height: 1; }
-.nav-btn .nav-lbl { font-size: 10px; font-weight: 700; }
+.nav-btn .nav-ico { font-size: 18px; line-height: 1; }
+.nav-btn .nav-lbl { font-size: 9px; font-weight: 700; letter-spacing: -0.2px; }
 
 .nav-btn.active {
   color: #fde047;

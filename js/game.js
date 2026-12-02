@@ -2,7 +2,7 @@
 // ANIME WARLORDS — State, Gacha & Mechanics
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=45';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=46';
 
 const SAVE_KEY = 'anime_warlords_save_v1';
 const ENERGY_REGEN_SECONDS = 25; // Fast & fun regen (1 energy every 25s)
@@ -38,6 +38,8 @@ export function createInitialState() {
     bankedBuildingGems: 0,
     achievementTiers: {},
     totalVictories: 0,
+    underworldBoss: { level: 1, kills: 0 },
+    prestigeResets: 0,
   };
 }
 
@@ -66,6 +68,13 @@ export function loadState() {
     if (typeof merged.bankedBuildingGems !== 'number') merged.bankedBuildingGems = 0;
     if (!merged.achievementTiers || typeof merged.achievementTiers !== 'object') merged.achievementTiers = {};
     if (typeof merged.totalVictories !== 'number') merged.totalVictories = (merged.clearedStages || []).length;
+    if (!merged.underworldBoss || typeof merged.underworldBoss !== 'object') {
+      merged.underworldBoss = { level: 1, kills: 0 };
+    } else {
+      merged.underworldBoss.level = Math.max(1, Number(merged.underworldBoss.level) || 1);
+      merged.underworldBoss.kills = Math.max(0, Number(merged.underworldBoss.kills) || 0);
+    }
+    if (typeof merged.prestigeResets !== 'number' || merged.prestigeResets < 0) merged.prestigeResets = 0;
     return merged;
   } catch {
     return createInitialState();
@@ -264,6 +273,25 @@ export function awakenChar(state, charId) {
   return { ok: true, newAwake: entry.awake };
 }
 
+export function awakenAllChars(state) {
+  let totalMerges = 0;
+  let charsMerged = 0;
+  for (const entry of Object.values(state.owned || {})) {
+    if (entry.count >= 2) {
+      const merges = entry.count - 1;
+      entry.awake = (entry.awake || 0) + merges;
+      entry.count = 1;
+      totalMerges += merges;
+      charsMerged += 1;
+    }
+  }
+  if (totalMerges <= 0) {
+    return { ok: false, reason: 'Nenhuma carta repetida disponível para fundir!' };
+  }
+  saveState(state);
+  return { ok: true, totalMerges, charsMerged };
+}
+
 export function toggleTeamMember(state, charId) {
   if (!state.owned[charId]) return { ok: false };
   const idx = state.team.indexOf(charId);
@@ -347,8 +375,9 @@ export function claimDailyGift(state) {
 }
 
 export function completeStageVictory(state, stageId) {
-  const stage = STAGES.find(s => s.id === stageId);
-  if (!stage) return null;
+  const baseStage = STAGES.find(s => s.id === stageId);
+  if (!baseStage) return null;
+  const stage = getScaledStage(baseStage, state);
   const isFirstClear = !state.clearedStages.includes(stageId);
   const goldEarned = stage.rewardGold;
   const gemsEarned = stage.rewardGems + (isFirstClear ? stage.firstClearGems : 0);
@@ -417,7 +446,7 @@ export function collectBuildingIncome(state) {
 }
 
 export function upgradeBuilding(state, buildingId) {
-  if ((state.level || 1) < BUILDINGS_UNLOCK_LEVEL) {
+  if ((state.level || 1) < BUILDINGS_UNLOCK_LEVEL && (state.prestigeResets || 0) === 0) {
     return { ok: false, reason: `Prédios desbloqueiam no Nível ${BUILDINGS_UNLOCK_LEVEL}!` };
   }
   const b = BUILDINGS.find(item => item.id === buildingId);
@@ -501,4 +530,127 @@ export function claimAchievement(state, achId) {
   state.gold += info.gold;
   saveState(state);
   return { ok: true, gems: info.gems, gold: info.gold, completedTier: info.tier };
+}
+
+// ==========================================
+// PRESTIGE / RESET (Renascimento com Diamante)
+// ==========================================
+export function getPrestigeDamageMult(state) {
+  return 1 + (state.prestigeResets || 0) * 0.25;
+}
+
+export function getPrestigeResetCost(state) {
+  return 500 + (state.prestigeResets || 0) * 300;
+}
+
+export function getScaledStage(stage, state) {
+  const resets = state.prestigeResets || 0;
+  if (resets <= 0) return stage;
+  return {
+    ...stage,
+    hp: Math.round(stage.hp * (1 + resets * 0.18)),
+    atk: Math.round(stage.atk * (1 + resets * 0.14)),
+    rewardGold: Math.round(stage.rewardGold * (1 + resets * 0.20)),
+    rewardXp: Math.round(stage.rewardXp * (1 + resets * 0.15)),
+  };
+}
+
+export function performPrestigeReset(state) {
+  const cost = getPrestigeResetCost(state);
+  if ((state.gems || 0) < cost) {
+    return { ok: false, reason: `Diamantes insuficientes! Precisa de ${cost.toLocaleString('pt-BR')} 💎.` };
+  }
+  // Bank any pending passive building income first so nothing is lost on reset
+  const pending = getPendingBuildingIncome(state);
+  state.bankedBuildingGold = pending.rawGold;
+  state.bankedBuildingGems = pending.rawGems;
+  state.lastBuildingCollect = Date.now();
+
+  state.gems -= cost;
+  state.prestigeResets = (state.prestigeResets || 0) + 1;
+
+  // Reset campaign, account level & character levels (keeps buildings, Underworld Boss, collection & awakenings!)
+  state.level = 1;
+  state.xp = 0;
+  state.maxEnergy = 30;
+  state.energy = 30;
+  state.lastEnergyTick = Date.now();
+  state.gold = 1500;
+  state.clearedStages = [];
+  state.maxUnlockedStage = 1;
+  for (const entry of Object.values(state.owned || {})) {
+    entry.level = 1;
+  }
+
+  saveState(state);
+  return {
+    ok: true,
+    cost,
+    resets: state.prestigeResets,
+    dmgBonusPct: state.prestigeResets * 25,
+  };
+}
+
+// ==========================================
+// UNDERWORLD BOSS (Adaptive Infinite Boss)
+// ==========================================
+const UNDERWORLD_ELEMENTS = ['dark', 'fire', 'water', 'nature', 'light'];
+const UNDERWORLD_ADAPTATIONS = [
+  'Despertar do Abismo — observando seu estilo de luta.',
+  'Aprendeu sua abertura — pele endurecida e golpes mais firmes.',
+  'Memorizou suas skills — aura elemental adaptada!',
+  'Renasceu das cinzas com fúria ampliada.',
+  'Estudou suas curas e escudos — pressão constante no combate.',
+];
+
+export function getUnderworldBossState(state) {
+  const level = Math.max(1, state.underworldBoss?.level || 1);
+  const kills = Math.max(0, state.underworldBoss?.kills || 0);
+  const element = UNDERWORLD_ELEMENTS[(level - 1) % UNDERWORLD_ELEMENTS.length];
+  const hp = Math.round(900 * Math.pow(1.16, level - 1));
+  const atk = Math.round(38 * Math.pow(1.12, level - 1));
+  const energyCost = 6;
+  const rewardEnergy = 8 + Math.min(12, Math.floor((level - 1) / 2));
+  const rewardGold = 450 + (level - 1) * 160;
+  const rewardGems = 50 + (level - 1) * 15;
+  const rewardXp = 65 + (level - 1) * 20;
+  const adaptation = UNDERWORLD_ADAPTATIONS[(level - 1) % UNDERWORLD_ADAPTATIONS.length];
+
+  return {
+    name: `Malakor, Soberano do Submundo`,
+    level,
+    kills,
+    element,
+    hp,
+    atk,
+    energyCost,
+    rewardEnergy,
+    rewardGold,
+    rewardGems,
+    rewardXp,
+    adaptation,
+    img: 'assets/images/boss_underworld.jpg',
+  };
+}
+
+export function completeUnderworldVictory(state) {
+  const boss = getUnderworldBossState(state);
+  state.energy = (state.energy || 0) + boss.rewardEnergy;
+  state.gold = (state.gold || 0) + boss.rewardGold;
+  state.gems = (state.gems || 0) + boss.rewardGems;
+  state.totalVictories = (state.totalVictories || 0) + 1;
+  if (!state.underworldBoss) state.underworldBoss = { level: 1, kills: 0 };
+  state.underworldBoss.kills += 1;
+  state.underworldBoss.level += 1;
+  const leveledUp = grantXp(state, boss.rewardXp);
+  saveState(state);
+  return {
+    defeatedLevel: boss.level,
+    nextLevel: state.underworldBoss.level,
+    energyEarned: boss.rewardEnergy,
+    goldEarned: boss.rewardGold,
+    gemsEarned: boss.rewardGems,
+    xpEarned: boss.rewardXp,
+    leveledUp,
+  };
 }

@@ -2286,3 +2286,278 @@ h1, h2, h3, .featured-name, .art-lightbox-caption h3, .gacha-hero-banner h3 {
   color: #cbd5e1;
   font-weight: 700;
 }
+
+
+/* ==========================================
+   HOYO-GRADE VISUAL OVERHAUL (VFX, FOIL, JUICE, GLASS)
+   ========================================== */
+
+#ambient-vfx {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 6;
+  mix-blend-mode: screen;
+  opacity: 0.82;
+}
+
+/* Smooth screen transition */
+#screen-container > * {
+  animation: screenFadeSlide 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes screenFadeSlide {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+/* Elastic tactile button press + glass shine */
+.btn {
+  transition: transform 0.12s cubic-bezier(0.22, 1, 0.36, 1), filter 0.15s ease, box-shadow 0.15s ease;
+}
+.btn:active:not(:disabled) {
+  transform: scale(0.95);
+  filter: brightness(1.08);
+}
+
+/* Glassmorphism HUD & Bottom Nav */
+.top-hud {
+  background: linear-gradient(180deg, rgba(15, 23, 42, 0.92) 0%, rgba(9, 13, 22, 0.84) 100%) !important;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.45), inset 0 -1px 0 rgba(250, 204, 21, 0.18);
+}
+
+.bottom-nav {
+  background: linear-gradient(180deg, rgba(15, 23, 42, 0.92) 0%, rgba(6, 9, 18, 0.96) 100%) !important;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.5);
+}
+
+.nav-btn.active {
+  text-shadow: 0 0 12px rgba(250, 204, 21, 0.65);
+}
+.nav-btn.active .rpg-ico {
+  filter: drop-shadow(0 0 6px rgba(250, 204, 21, 0.7));
+  transform: translateY(-1px) scale(1.08);
+  transition: transform 0.18s ease;
+}
+
+/* Live2D-style subtle breathing on Home hero art */
+.home-bg-layer {
+  animation: heroBreathe 7.5s ease-in-out infinite;
+  will-change: transform;
+}
+@keyframes heroBreathe {
+  0%, 100% { transform: scale(1.02) translateY(0px); }
+  50%      { transform: scale(1.055) translateY(-4px); }
+}
+
+/* Holographic Foil Shimmer on 5★ (Gold) & 6★ (Prismatic) Cards */
+.col-card.rarity-5,
+.col-card.rarity-6,
+.char-detail-portrait.rarity-5,
+.char-detail-portrait.rarity-6 {
+  position: relative;
+  overflow: hidden;
+}
+
+.col-card.rarity-5::after,
+.char-detail-portrait.rarity-5::after {
+  content: '';
+  position: absolute;
+  inset: -40%;
+  background: linear-gradient(115deg, transparent 38%, rgba(254, 240, 138, 0.38) 49%, rgba(250, 204, 21, 0.12) 55%, transparent 64%);
+  transform: translateX(-100%) rotate(8deg);
+  animation: foilSweep 4.2s ease-in-out infinite;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.col-card.rarity-6::after,
+.char-detail-portrait.rarity-6::after {
+  content: '';
+  position: absolute;
+  inset: -40%;
+  background: linear-gradient(115deg, transparent 34%, rgba(244, 114, 182, 0.36) 44%, rgba(250, 204, 21, 0.38) 50%, rgba(56, 189, 248, 0.38) 56%, transparent 66%);
+  transform: translateX(-100%) rotate(8deg);
+  animation: foilSweep 3.2s ease-in-out infinite;
+  pointer-events: none;
+  z-index: 4;
+}
+
+@keyframes foilSweep {
+  0%   { transform: translateX(-110%) rotate(8deg); }
+  45%  { transform: translateX(110%) rotate(8deg); }
+  100% { transform: translateX(110%) rotate(8deg); }
+}
+
+/* HoYo-style Gacha Visual Showcase Banner */
+.gacha-showcase {
+  position: relative;
+  border-radius: 18px;
+  overflow: hidden;
+  border: 1.5px solid rgba(244, 114, 182, 0.55);
+  background: radial-gradient(circle at 50% 30%, rgba(147, 51, 234, 0.45), rgba(9, 13, 22, 0.96) 72%);
+  box-shadow: 0 8px 30px rgba(147, 51, 234, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  margin-bottom: 12px;
+  min-height: 178px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+.gacha-showcase-art {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  opacity: 0.92;
+}
+.gacha-showcase-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: var(--face-pos, 50% 22%);
+  filter: saturate(1.12) contrast(1.04);
+  transition: transform 0.6s ease;
+}
+.gacha-showcase-art img:nth-child(2) {
+  transform: scale(1.08);
+  z-index: 2;
+  box-shadow: 0 0 28px rgba(0, 0, 0, 0.85);
+}
+.gacha-showcase-grad {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(9, 13, 22, 0.12) 0%, rgba(9, 13, 22, 0.42) 48%, rgba(9, 13, 22, 0.96) 100%);
+  z-index: 3;
+}
+.gacha-showcase-info {
+  position: relative;
+  z-index: 4;
+  padding: 12px 14px;
+}
+.gacha-showcase-pill {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: 99px;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.8px;
+  background: linear-gradient(90deg, #f472b6, #facc15, #38bdf8);
+  color: #090d16;
+  margin-bottom: 4px;
+}
+
+/* Battle Juice: Screen Shake, Elemental Slash, Cut-in, Shield Bar & Status Pills */
+.arena-box.shake {
+  animation: arenaShake 0.28s cubic-bezier(0.36, 0.07, 0.19, 0.97);
+}
+@keyframes arenaShake {
+  0%, 100% { transform: translate(0, 0); }
+  20% { transform: translate(-5px, 2px); }
+  40% { transform: translate(5px, -3px); }
+  60% { transform: translate(-4px, -2px); }
+  80% { transform: translate(3px, 2px); }
+}
+
+.hit-slash {
+  position: absolute;
+  top: 42%;
+  left: 50%;
+  width: 150px;
+  height: 7px;
+  border-radius: 99px;
+  background: linear-gradient(90deg, transparent, #fff, var(--slash-color, #fde047), transparent);
+  box-shadow: 0 0 18px var(--slash-color, #fde047), 0 0 32px var(--slash-color, #fde047);
+  transform: translate(-50%, -50%) rotate(-28deg) scaleX(0.1);
+  pointer-events: none;
+  z-index: 12;
+  animation: slashAnim 0.34s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+@keyframes slashAnim {
+  0%   { opacity: 1; transform: translate(-50%, -50%) rotate(-28deg) scaleX(0.15); }
+  45%  { opacity: 1; transform: translate(-50%, -50%) rotate(-28deg) scaleX(1.25); }
+  100% { opacity: 0; transform: translate(-50%, -50%) rotate(-28deg) scaleX(1.55) scaleY(0.2); }
+}
+
+.skill-cutin {
+  position: absolute;
+  left: -6px;
+  right: -6px;
+  top: 38%;
+  height: 62px;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px;
+  background: linear-gradient(90deg, rgba(9, 13, 22, 0.96) 0%, var(--cutin-color, #f472b6) 45%, rgba(9, 13, 22, 0.94) 100%);
+  border-top: 2px solid #fff;
+  border-bottom: 2px solid var(--cutin-color, #f472b6);
+  box-shadow: 0 0 30px var(--cutin-color, #f472b6);
+  transform: skewY(-3deg) translateX(-105%);
+  pointer-events: none;
+  animation: cutinSlide 0.56s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.skill-cutin img {
+  width: 56px;
+  height: 56px;
+  border-radius: 10px;
+  object-fit: cover;
+  object-position: var(--face-pos, 50% 22%);
+  border: 2px solid #fff;
+  box-shadow: 0 0 12px rgba(255, 255, 255, 0.65);
+  transform: skewY(3deg);
+}
+.skill-cutin-txt {
+  transform: skewY(3deg);
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.9);
+}
+@keyframes cutinSlide {
+  0%   { opacity: 0; transform: skewY(-3deg) translateX(-100%); }
+  18%  { opacity: 1; transform: skewY(-3deg) translateX(0%); }
+  78%  { opacity: 1; transform: skewY(-3deg) translateX(0%); }
+  100% { opacity: 0; transform: skewY(-3deg) translateX(100%); }
+}
+
+.hp-shield-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.78), rgba(186, 230, 253, 0.92));
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.85);
+  border-radius: 99px;
+  pointer-events: none;
+  transition: width 0.25s ease;
+}
+
+.status-pills {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  margin-top: 5px;
+  min-height: 16px;
+}
+.status-pill {
+  font-size: 9px;
+  font-weight: 900;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid currentColor;
+  letter-spacing: 0.2px;
+}
+
+.ally-fighter.healed {
+  animation: healGlow 0.48s ease;
+}
+@keyframes healGlow {
+  0%, 100% { filter: drop-shadow(0 0 0 rgba(74, 222, 128, 0)); }
+  50%      { filter: drop-shadow(0 0 12px rgba(74, 222, 128, 0.95)); }
+}

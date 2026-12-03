@@ -21,6 +21,7 @@ import {
   isCloudConfigured, cloudStatus, pushCloudSave, loadCloudByCode,
   syncCloudByToken, rotateCloudCode, generateTransferCode
 } from './cloud.js?v=52';
+import { initAmbientVfx, setVfxTheme } from './vfx.js?v=54';
 
 let state = loadState();
 let currentTab = 'home';
@@ -58,6 +59,29 @@ function showToast(msg) {
   }, 2400);
 }
 
+const hudAnimVals = {};
+function animateHudNum(elId, targetVal) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  const target = Math.floor(targetVal);
+  const start = hudAnimVals[elId];
+  if (start === undefined || start === target) {
+    hudAnimVals[elId] = target;
+    el.textContent = fmt(target);
+    return;
+  }
+  hudAnimVals[elId] = target;
+  const t0 = performance.now();
+  const dur = 340;
+  const step = now => {
+    const p = Math.min(1, (now - t0) / dur);
+    const eased = 1 - Math.pow(1 - p, 3);
+    el.textContent = fmt(Math.round(start + (target - start) * eased));
+    if (p < 1 && hudAnimVals[elId] === target) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
 function updateHUD() {
   const { secondsToNext } = tickEnergy(state);
   const nextXp = xpForNextLevel(state.level);
@@ -66,12 +90,12 @@ function updateHUD() {
   document.getElementById('hud-level').textContent = state.level;
   document.getElementById('hud-xp-fill').style.width = `${pct}%`;
   document.getElementById('hud-xp-text').textContent = `XP: ${fmt(state.xp)}/${fmt(nextXp)}`;
-  document.getElementById('hud-gold').textContent = fmt(state.gold);
-  document.getElementById('hud-gems').textContent = fmt(state.gems);
+  animateHudNum('hud-gold', state.gold);
+  animateHudNum('hud-gems', state.gems);
   document.getElementById('hud-energy').textContent = `${state.energy}/${state.maxEnergy}`;
   document.getElementById('hud-energy-timer').textContent =
     state.energy < state.maxEnergy ? `(+1 em ${secondsToNext}s)` : 'CHEIA';
-  document.getElementById('hud-power').textContent = fmt(getTeamPower(state));
+  animateHudNum('hud-power', getTeamPower(state));
 
   // Notification dot on Missões nav tab if any achievement is claimable or buildings have loot
   const questsNavBtn = document.querySelector('.nav-btn[data-tab="quests"]');
@@ -535,7 +559,7 @@ function renderGacha() {
   const curIcon = ICONS.gem;
   const curBalance = state.gems;
 
-  const showcaseIds = isGem ? ['seraphina', 'raika', 'hikari'] : ['kaede', 'akane', 'yuki'];
+  const showcaseIds = isGem ? ['kael', 'dante', 'seraphina'] : ['ren', 'kuro', 'ignis'];
   const showcaseHtml = showcaseIds.map(id => {
     const c = CHAR_MAP[id];
     return `
@@ -546,6 +570,24 @@ function renderGacha() {
       </div>
     `;
   }).join('');
+
+  const bannerTriptychHtml = `
+    <div class="gacha-showcase">
+      <div class="gacha-showcase-art">
+        ${showcaseIds.map(id => {
+          const c = CHAR_MAP[id];
+          return `<img src="${c.img}" alt="${c.name}" style="--face-pos:${c.facePos || '50% 22%'};" />`;
+        }).join('')}
+      </div>
+      <div class="gacha-showcase-grad"></div>
+      <div class="gacha-showcase-info">
+        <span class="gacha-showcase-pill">${isGem ? 'DESTAQUE MÍTICO 6★ • VOZ JP' : 'RECRUTAMENTO ÉPICO 4★'}</span>
+        <div style="font-size:15px;font-weight:900;color:#fff;text-shadow:0 2px 8px #000;">
+          ${isGem ? 'Kael • Dante • Seraphina &amp; +2 Míticas' : 'Ren • Kuro • Ignis &amp; Heróis Clássicos'}
+        </div>
+      </div>
+    </div>
+  `;
 
   const pityPct = Math.min(100, Math.round((state.pity / GACHA_COSTS.pityLimit) * 100));
 
@@ -570,6 +612,8 @@ function renderGacha() {
         <button class="banner-tab ${isGem ? 'active' : ''}" data-mode="gem">${ICONS.gem} Banner Estelar (1★–6★)</button>
         <button class="banner-tab ${!isGem ? 'active' : ''}" data-mode="gold">${ICONS.gem} Recrutamento Clássico (1★–4★)</button>
       </div>
+
+      ${bannerTriptychHtml}
 
       <div class="gacha-hero-banner ${isGem ? '' : 'gold-mode'}">
         <div class="banner-tags-row">
@@ -1440,8 +1484,9 @@ function startAutoBattle(stageId, isUnderworld = false) {
           <div style="font-size:10px;font-weight:800;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
             ${elIcon(a.element)} ${a.name}
           </div>
-          <div class="hp-bar-wrap" style="height:9px;margin-top:3px;">
+          <div class="hp-bar-wrap" style="height:9px;margin-top:3px;position:relative;">
             <div class="hp-bar-fill ally" style="width:${pct}%;"></div>
+            <div class="hp-shield-bar" style="width:0%;"></div>
           </div>
         </div>
       `;
@@ -1456,7 +1501,7 @@ function startAutoBattle(stageId, isUnderworld = false) {
     ` : '';
 
     openModal(`
-      <div class="arena-box">
+      <div class="arena-box" id="arena-box" style="position:relative;overflow:hidden;">
         <div class="arena-top-bar">
           <span style="font-size:12px;font-weight:800;color:#fde047;">${stage.code} • ${stage.name}</span>
           <div style="display:flex;gap:6px;">
@@ -1465,15 +1510,17 @@ function startAutoBattle(stageId, isUnderworld = false) {
           </div>
         </div>
 
-        <div class="enemy-zone" id="enemy-zone">
+        <div class="enemy-zone" id="enemy-zone" style="position:relative;">
           <img class="enemy-portrait" id="enemy-img" src="${enemy.img}" alt="${enemy.name}" />
           <div style="font-size:15px;font-weight:900;margin-top:6px;">
             ${elIcon(enemy.element)} ${enemy.name}
           </div>
-          <div class="hp-bar-wrap">
+          <div class="hp-bar-wrap" style="position:relative;">
             <div class="hp-bar-fill" id="enemy-hp-fill" style="width:${enemyPct}%;"></div>
+            <div class="hp-shield-bar" id="enemy-shield-fill" style="width:0%;"></div>
             <div class="hp-bar-text" id="enemy-hp-text">${fmt(enemy.hp)} / ${fmt(enemy.maxHp)}</div>
           </div>
+          <div class="status-pills" id="enemy-status-pills"></div>
           ${stolenAlertHtml}
         </div>
 
@@ -1512,6 +1559,61 @@ function startAutoBattle(stageId, isUnderworld = false) {
     d.textContent = text;
     zone.appendChild(d);
     setTimeout(() => d.remove(), 780);
+  }
+
+  function spawnHitSlash(color = '#fde047') {
+    const zone = document.getElementById('enemy-zone');
+    if (!zone) return;
+    const s = document.createElement('div');
+    s.className = 'hit-slash';
+    s.style.setProperty('--slash-color', color);
+    zone.appendChild(s);
+    setTimeout(() => s.remove(), 360);
+  }
+
+  function triggerArenaShake() {
+    const box = document.getElementById('arena-box');
+    if (!box) return;
+    box.classList.remove('shake');
+    void box.offsetWidth;
+    box.classList.add('shake');
+    setTimeout(() => box.classList.remove('shake'), 300);
+  }
+
+  function triggerSkillCutIn(ally, elColor) {
+    const box = document.getElementById('arena-box');
+    if (!box) return;
+    const c = CHAR_MAP[ally.id] || ally;
+    const el = document.createElement('div');
+    el.className = 'skill-cutin';
+    el.style.setProperty('--cutin-color', elColor);
+    el.innerHTML = `
+      <img src="${ally.img}" alt="${ally.name}" style="--face-pos:${c.facePos || '50% 22%'};" />
+      <div class="skill-cutin-txt">
+        <div style="font-size:10px;font-weight:900;color:#fde047;letter-spacing:1px;">${starsStr(ally.rarity)} ${ally.name.toUpperCase()}</div>
+        <div style="font-size:15px;font-weight:900;color:#fff;">${ally.skill}</div>
+      </div>
+    `;
+    box.appendChild(el);
+    setTimeout(() => el.remove(), 580);
+  }
+
+  function updateStatusVisuals() {
+    const pillsEl = document.getElementById('enemy-status-pills');
+    if (pillsEl) {
+      const pills = [];
+      if (enemy.shield > 0) pills.push(`<span class="status-pill" style="color:#38bdf8;">🛡️ ${fmt(enemy.shield)}</span>`);
+      if (enemy.defBreakTurns > 0) pills.push(`<span class="status-pill" style="color:#c084fc;">💔 -DEF (${enemy.defBreakTurns}t)</span>`);
+      if (enemy.dotTurns > 0) pills.push(`<span class="status-pill" style="color:#fb923c;">🔥 DoT (${enemy.dotTurns}t)</span>`);
+      if (enemy.atkBuffTurns > 0) pills.push(`<span class="status-pill" style="color:#facc15;">⚔️ +ATK (${enemy.atkBuffTurns}t)</span>`);
+      pillsEl.innerHTML = pills.join('');
+    }
+    const eSh = document.getElementById('enemy-shield-fill');
+    if (eSh) eSh.style.width = `${Math.min(100, Math.round((enemy.shield / enemy.maxHp) * 100))}%`;
+    allies.forEach((a, i) => {
+      const shEl = document.getElementById(`ally-${i}`)?.querySelector('.hp-shield-bar');
+      if (shEl) shEl.style.width = `${Math.min(100, Math.round((a.shield / a.maxHp) * 100))}%`;
+    });
   }
 
   let turnIdx = 0;
@@ -1580,9 +1682,15 @@ function startAutoBattle(stageId, isUnderworld = false) {
       const dmg = Math.max(0, rawAllyDmg - bossShieldAbsorbed);
       if (dmg > 0) enemy.hp = Math.max(0, enemy.hp - dmg);
 
-      const updateAllyBar = (a, aIdx) => {
-        const fill = document.getElementById(`ally-${aIdx}`)?.querySelector('.hp-bar-fill');
+      const updateAllyBar = (a, aIdx, flashHeal = false) => {
+        const cardEl = document.getElementById(`ally-${aIdx}`);
+        const fill = cardEl?.querySelector('.hp-bar-fill');
         if (fill) fill.style.width = `${Math.max(0, Math.round((a.hp / a.maxHp) * 100))}%`;
+        if (flashHeal && cardEl) {
+          cardEl.classList.remove('healed');
+          void cardEl.offsetWidth;
+          cardEl.classList.add('healed');
+        }
       };
 
       const fxNotes = [];
@@ -1718,16 +1826,24 @@ function startAutoBattle(stageId, isUnderworld = false) {
         enemyImg?.classList.remove('hit');
       }, 220);
 
+      if (isSkillTurn && ally.rarity >= 5) {
+        triggerSkillCutIn(ally, elColor);
+      }
+
       if (isTacticalNoDmg) {
         sfx.click();
       } else {
         sfx.hit(isSkillTurn || mult > 1 || isCrit);
+        spawnHitSlash(elColor);
+        if (isCrit || (isSkillTurn && ally.rarity >= 5)) triggerArenaShake();
         spawnFloatingDmg(
           `-${fmt(dmg)}${isCrit ? ' CRIT!' : ''}`,
           elColor,
           isSkillTurn || isCrit
         );
       }
+
+      updateStatusVisuals();
 
       if (enemyHpFill) enemyHpFill.style.width = `${Math.max(0, Math.round((enemy.hp / enemy.maxHp) * 100))}%`;
       if (enemyHpText) enemyHpText.textContent = `${fmt(enemy.hp)} / ${fmt(enemy.maxHp)}`;
@@ -1811,6 +1927,8 @@ function startAutoBattle(stageId, isUnderworld = false) {
       }
 
       sfx.hit(useStolen && !bossNoDmg);
+      if (useStolen && !bossNoDmg) triggerArenaShake();
+      updateStatusVisuals();
       const allyEl = document.getElementById(`ally-${targetIndex}`);
       if (allyEl) {
         const fill = allyEl.querySelector('.hp-bar-fill');
@@ -2380,6 +2498,11 @@ function renderAccount() {
 // ROUTER & INIT
 // ==========================================
 function renderScreen() {
+  const feat = CHAR_MAP[state.featuredId] || CHARACTERS[0];
+  if (currentTab === 'underworld') setVfxTheme('underworld');
+  else if (currentTab === 'gacha') setVfxTheme('light');
+  else setVfxTheme(feat?.element || 'light');
+
   if (currentTab === 'home') renderHome();
   else if (currentTab === 'gacha') renderGacha();
   else if (currentTab === 'collection') renderCollection();
@@ -2447,6 +2570,7 @@ async function bootApp() {
   });
 
   hydrateGameAssets(CHARACTERS, STAGES);
+  initAmbientVfx('ambient-vfx');
 
   // Auto-sync from cloud on startup if configured (pulls newer revision from other device!)
   if (isCloudConfigured() && state.sessionToken) {

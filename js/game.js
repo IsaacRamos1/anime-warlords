@@ -47,13 +47,19 @@ export function createInitialState() {
   };
 }
 
+export function sanitizePlayerName(raw) {
+  const cleaned = String(raw || '').replace(/[^a-zA-Z0-9À-ÿ _-]/g, '').trim().slice(0, 18);
+  return cleaned || 'Comandante';
+}
+
 export function sanitizeLoadedState(parsed) {
   const base = createInitialState();
   const merged = { ...base, ...(parsed || {}) };
-  if (!merged.sessionToken || typeof merged.sessionToken !== 'string') {
+  merged.playerName = sanitizePlayerName(merged.playerName);
+  if (!merged.sessionToken || typeof merged.sessionToken !== 'string' || !/^[a-fA-F0-9]{32}$/.test(merged.sessionToken)) {
     merged.sessionToken = generateSessionToken();
   }
-  if (!merged.transferCode || typeof merged.transferCode !== 'string') {
+  if (!merged.transferCode || typeof merged.transferCode !== 'string' || !/^AW-[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(merged.transferCode)) {
     merged.transferCode = generateTransferCode();
   }
   if (typeof merged.cloudRevision !== 'number' || merged.cloudRevision < 0) {
@@ -169,20 +175,33 @@ export const LEVEL_GROWTH_BY_RARITY = {
   6: 0.44, // +44% per level
 };
 
+// Rarity-scaled duplicate fusion bonus (diminishing returns after +10 so 1★ spam never beats 5★/6★)
+export const AWAKE_GROWTH_BY_RARITY = {
+  1: 0.06, // +6% per fusion (+1.5% after +10)
+  2: 0.09, // +9% per fusion (+2.25% after +10)
+  3: 0.13, // +13% per fusion (+3.25% after +10)
+  4: 0.18, // +18% per fusion (+4.5% after +10)
+  5: 0.25, // +25% per fusion (+6.25% after +10)
+  6: 0.35, // +35% per fusion (+8.75% after +10)
+};
+
 // Character stats with Level & Awakening (duplicate fusion)
 export function getCharStats(charId, ownedEntry) {
   const base = CHAR_MAP[charId];
   const level = ownedEntry?.level ?? 1;
   const awake = ownedEntry?.awake ?? 0;
   const growth = LEVEL_GROWTH_BY_RARITY[base.rarity] ?? 0.14;
+  const awakeRate = AWAKE_GROWTH_BY_RARITY[base.rarity] ?? 0.10;
   const levelMult = 1 + (level - 1) * growth;
-  const awakeMult = 1 + awake * 0.28;
+  const fullAwake = Math.min(awake, 10);
+  const extraAwake = Math.max(0, awake - 10);
+  const awakeMult = 1 + fullAwake * awakeRate + extraAwake * (awakeRate * 0.25);
   const mult = levelMult * awakeMult;
   const atk = Math.round(base.atk * mult);
   const def = Math.round(base.def * mult);
   const hp  = Math.round(base.hp * mult);
   const power = Math.round(atk * 1.45 + def * 1.15 + hp * 0.22);
-  return { atk, def, hp, power, level, awake, growthPct: Math.round(growth * 100) };
+  return { atk, def, hp, power, level, awake, growthPct: Math.round(growth * 100), awakePct: Math.round(awakeRate * 100) };
 }
 
 export function getLevelUpCost(level, rarity) {
@@ -317,6 +336,78 @@ export function awakenAllChars(state) {
   }
   saveState(state);
   return { ok: true, totalMerges, charsMerged };
+}
+
+// ==========================================
+// CARD COMBINER / ALCHEMY (5 spare cards of rarity R -> 1 random card of R+1)
+// ==========================================
+export const COMBINE_REQUIRED = 5;
+
+export function getCombinableCountByRarity(state, rarity) {
+  let total = 0;
+  for (const [id, entry] of Object.entries(state.owned || {})) {
+    const base = CHAR_MAP[id];
+    if (!base || base.rarity !== rarity) continue;
+    const inTeam = (state.team || []).includes(id);
+    // If in active team, protect 1 copy; otherwise ALL copies can be combined!
+    const avail = inTeam ? Math.max(0, (entry.count || 1) - 1) : (entry.count || 0);
+    total += avail;
+  }
+  return total;
+}
+
+export function combineSelectedCards(state, sourceRarity, selectedIds) {
+  const r = Number(sourceRarity);
+  if (r < 1 || r >= 6) return { ok: false, reason: 'Raridade inválida para combinar.' };
+  if (!Array.isArray(selectedIds) || selectedIds.length !== COMBINE_REQUIRED) {
+    return { ok: false, reason: `Selecione exatamente ${COMBINE_REQUIRED} cartas ${r}★.` };
+  }
+  const targetRarity = r + 1;
+  const targetPool = CHARACTERS.filter(c => c.rarity === targetRarity);
+  if (targetPool.length === 0) return { ok: false, reason: `Nenhuma personagem ${targetRarity}★ disponível.` };
+
+  // Count how many copies of each selected character will be consumed
+  const usage = {};
+  for (const cid of selectedIds) {
+    const base = CHAR_MAP[cid];
+    const entry = state.owned?.[cid];
+    if (!base || !entry || base.rarity !== r) {
+      return { ok: false, reason: `Todas as cartas escolhidas devem ser ${r}★.` };
+    }
+    const inTeam = (state.team || []).includes(cid);
+    const maxAvail = inTeam ? Math.max(0, (entry.count || 1) - 1) : (entry.count || 0);
+    usage[cid] = (usage[cid] || 0) + 1;
+    if (usage[cid] > maxAvail) {
+      return {
+        ok: false,
+        reason: inTeam
+          ? `${base.name} está equipada no Time! Remova do time primeiro ou use outra carta.`
+          : `Cópias insuficientes de ${base.name}.`,
+      };
+    }
+  }
+
+  for (const [cid, qty] of Object.entries(usage)) {
+    state.owned[cid].count -= qty;
+    if (state.owned[cid].count <= 0) {
+      delete state.owned[cid];
+      if (state.featuredId === cid) {
+        state.featuredId = state.team[0] || Object.keys(state.owned)[0];
+      }
+    }
+  }
+
+  const char = targetPool[Math.floor(Math.random() * targetPool.length)];
+  const isNew = !state.owned[char.id];
+  if (isNew) {
+    state.owned[char.id] = { count: 1, level: 1, awake: 0 };
+    if (state.team.length < 4) state.team.push(char.id);
+  } else {
+    state.owned[char.id].count += 1;
+  }
+
+  saveState(state);
+  return { ok: true, char, isNew, sourceRarity: r, targetRarity };
 }
 
 export function toggleTeamMember(state, charId) {

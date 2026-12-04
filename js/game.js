@@ -47,13 +47,19 @@ export function createInitialState() {
   };
 }
 
+export function sanitizePlayerName(raw) {
+  const cleaned = String(raw || '').replace(/[^a-zA-Z0-9À-ÿ _-]/g, '').trim().slice(0, 18);
+  return cleaned || 'Comandante';
+}
+
 export function sanitizeLoadedState(parsed) {
   const base = createInitialState();
   const merged = { ...base, ...(parsed || {}) };
-  if (!merged.sessionToken || typeof merged.sessionToken !== 'string') {
+  merged.playerName = sanitizePlayerName(merged.playerName);
+  if (!merged.sessionToken || typeof merged.sessionToken !== 'string' || !/^[a-fA-F0-9]{32}$/.test(merged.sessionToken)) {
     merged.sessionToken = generateSessionToken();
   }
-  if (!merged.transferCode || typeof merged.transferCode !== 'string') {
+  if (!merged.transferCode || typeof merged.transferCode !== 'string' || !/^AW-[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(merged.transferCode)) {
     merged.transferCode = generateTransferCode();
   }
   if (typeof merged.cloudRevision !== 'number' || merged.cloudRevision < 0) {

@@ -1,6 +1,6 @@
 -- ============================================================
--- ANIME WARLORDS — Supabase Cloud Save Setup (PostgreSQL + RPC)
--- Cole este arquivo inteiro no SQL Editor do Supabase e clique em RUN.
+-- ANIME WARLORDS — Supabase Cloud Save Setup (Hardened v2)
+-- Seguro para rodar novamente no SQL Editor do Supabase (preserva dados existentes).
 -- ============================================================
 
 create table if not exists public.aw_saves (
@@ -9,15 +9,33 @@ create table if not exists public.aw_saves (
   active_device_id text not null,
   revision integer not null default 1,
   save_data jsonb not null,
+  flagged boolean not null default false,
+  flag_reason text,
   updated_at timestamptz not null default now()
 );
+
+-- Garante colunas de integridade em tabelas já criadas anteriormente
+alter table public.aw_saves add column if not exists flagged boolean not null default false;
+alter table public.aw_saves add column if not exists flag_reason text;
 
 create index if not exists idx_aw_saves_transfer_code on public.aw_saves (transfer_code);
 
 -- Ativa RLS sem políticas públicas de SELECT direto (ninguém consegue listar saves de outros!)
 alter table public.aw_saves enable row level security;
 
--- 1) Salvar progresso (com proteção contra sobrescrita por dispositivo antigo)
+-- Helper: sanitiza playerName (remove HTML/símbolos perigosos, máx. 18 chars)
+create or replace function public.aw_clean_name(p_raw text)
+returns text
+language sql
+immutable
+as $$
+  select coalesce(
+    nullif(trim(left(regexp_replace(coalesce(p_raw, ''), '[^a-zA-Z0-9À-ÿ _-]', '', 'g'), 18)), ''),
+    'Comandante'
+  );
+$$;
+
+-- 1) Salvar progresso (com validação de tamanho/formato, anti-spam e detecção básica de adulteração)
 create or replace function public.aw_save_progress(
   p_token text,
   p_code text,
@@ -32,16 +50,70 @@ set search_path = public
 as $$
 declare
   v_row aw_saves%rowtype;
+  v_code text := upper(trim(coalesce(p_code, '')));
+  v_clean_data jsonb;
+  v_flagged boolean := false;
+  v_reason text := null;
+  v_old_gems numeric := 0;
+  v_new_gems numeric := 0;
+  v_old_uw integer := 1;
+  v_new_uw integer := 1;
+  v_old_resets integer := 0;
+  v_new_resets integer := 0;
+  v_new_level integer := 1;
 begin
+  -- Validação estrita de formato e tamanho
+  if p_token is null or p_token !~ '^[a-fA-F0-9]{32}$' then
+    return jsonb_build_object('ok', false, 'error', 'Token de sessão inválido.');
+  end if;
+  if v_code !~ '^AW-[A-Z2-9]{4}-[A-Z2-9]{4}$' then
+    return jsonb_build_object('ok', false, 'error', 'Código de transferência inválido.');
+  end if;
+  if p_device_id is null or length(p_device_id) < 6 or length(p_device_id) > 64 then
+    return jsonb_build_object('ok', false, 'error', 'Dispositivo inválido.');
+  end if;
+  if p_data is null or jsonb_typeof(p_data) <> 'object' then
+    return jsonb_build_object('ok', false, 'error', 'Dados de save inválidos.');
+  end if;
+  if pg_column_size(p_data) > 32768 then
+    return jsonb_build_object('ok', false, 'error', 'Save excedeu o limite máximo permitido (32 KB).');
+  end if;
+
+  -- Sanitiza playerName dentro do JSON antes de gravar
+  v_clean_data := jsonb_set(
+    p_data,
+    '{playerName}',
+    to_jsonb(aw_clean_name(p_data->>'playerName')),
+    true
+  );
+
+  v_new_gems := coalesce((v_clean_data->>'gems')::numeric, 0);
+  v_new_level := coalesce((v_clean_data->>'level')::integer, 1);
+  v_new_uw := coalesce((v_clean_data->'underworldBoss'->>'level')::integer, 1);
+  v_new_resets := coalesce((v_clean_data->>'prestigeResets')::integer, 0);
+
+  if v_new_gems < 0 or v_new_level < 1 or v_new_uw < 1 or v_new_resets < 0 then
+    return jsonb_build_object('ok', false, 'error', 'Valores inválidos no progresso.');
+  end if;
+
   select * into v_row from aw_saves where session_token = p_token;
 
   if not found then
-    insert into aw_saves (session_token, transfer_code, active_device_id, revision, save_data, updated_at)
-    values (p_token, upper(trim(p_code)), p_device_id, greatest(1, p_revision), p_data, now());
+    if v_new_gems > 100000 or v_new_uw > 100 or v_new_resets > 25 then
+      v_flagged := true;
+      v_reason := 'initial_state_anomaly';
+    end if;
+    insert into aw_saves (session_token, transfer_code, active_device_id, revision, save_data, flagged, flag_reason, updated_at)
+    values (p_token, v_code, p_device_id, greatest(1, p_revision), v_clean_data, v_flagged, v_reason, now());
     return jsonb_build_object('ok', true, 'revision', greatest(1, p_revision));
   end if;
 
-  -- Se outro dispositivo assumiu esta conta ou a nuvem tem uma revisão mais nova, bloqueia sobrescrita!
+  -- Proteção anti-spam básica (mínimo 1s entre gravações na mesma conta)
+  if now() - v_row.updated_at < interval '1 second' then
+    return jsonb_build_object('ok', true, 'revision', v_row.revision, 'throttled', true);
+  end if;
+
+  -- Proteção multi-dispositivo (impede dispositivo antigo de sobrescrever sessão mais nova)
   if v_row.active_device_id <> p_device_id and v_row.revision >= p_revision then
     return jsonb_build_object(
       'ok', false,
@@ -51,10 +123,30 @@ begin
     );
   end if;
 
+  -- Checagem de saltos impossíveis entre revisões (marca conta fora de futuros rankings)
+  v_flagged := v_row.flagged;
+  v_reason := v_row.flag_reason;
+  v_old_gems := coalesce((v_row.save_data->>'gems')::numeric, 0);
+  v_old_uw := coalesce((v_row.save_data->'underworldBoss'->>'level')::integer, 1);
+  v_old_resets := coalesce((v_row.save_data->>'prestigeResets')::integer, 0);
+
+  if (v_new_gems - v_old_gems) > 25000 then
+    v_flagged := true;
+    v_reason := 'gems_jump_anomaly';
+  elsif (v_new_uw - v_old_uw) > 15 then
+    v_flagged := true;
+    v_reason := 'underworld_jump_anomaly';
+  elsif (v_new_resets - v_old_resets) > 5 then
+    v_flagged := true;
+    v_reason := 'prestige_jump_anomaly';
+  end if;
+
   update aw_saves
      set active_device_id = p_device_id,
          revision = greatest(v_row.revision + 1, p_revision),
-         save_data = p_data,
+         save_data = v_clean_data,
+         flagged = v_flagged,
+         flag_reason = v_reason,
          updated_at = now()
    where session_token = p_token
    returning revision into p_revision;
@@ -75,14 +167,21 @@ set search_path = public
 as $$
 declare
   v_row aw_saves%rowtype;
+  v_code text := upper(trim(coalesce(p_code, '')));
 begin
-  select * into v_row from aw_saves where transfer_code = upper(trim(p_code));
+  if v_code !~ '^AW-[A-Z2-9]{4}-[A-Z2-9]{4}$' then
+    return jsonb_build_object('ok', false, 'error', 'Formato de código inválido (use AW-XXXX-XXXX).');
+  end if;
+  if p_device_id is null or length(p_device_id) < 6 or length(p_device_id) > 64 then
+    return jsonb_build_object('ok', false, 'error', 'Dispositivo inválido.');
+  end if;
+
+  select * into v_row from aw_saves where transfer_code = v_code;
 
   if not found then
     return jsonb_build_object('ok', false, 'error', 'Código não encontrado.');
   end if;
 
-  -- Transfere a sessão ativa para este dispositivo e avança a revisão
   update aw_saves
      set active_device_id = p_device_id,
          revision = v_row.revision + 1,
@@ -114,6 +213,13 @@ as $$
 declare
   v_row aw_saves%rowtype;
 begin
+  if p_token is null or p_token !~ '^[a-fA-F0-9]{32}$' then
+    return jsonb_build_object('ok', false, 'error', 'Token de sessão inválido.');
+  end if;
+  if p_device_id is null or length(p_device_id) < 6 or length(p_device_id) > 64 then
+    return jsonb_build_object('ok', false, 'error', 'Dispositivo inválido.');
+  end if;
+
   select * into v_row from aw_saves where session_token = p_token;
 
   if not found then
@@ -146,9 +252,18 @@ language plpgsql
 security definer
 set search_path = public
 as $$
+declare
+  v_code text := upper(trim(coalesce(p_new_code, '')));
 begin
+  if p_token is null or p_token !~ '^[a-fA-F0-9]{32}$' then
+    return jsonb_build_object('ok', false, 'error', 'Token de sessão inválido.');
+  end if;
+  if v_code !~ '^AW-[A-Z2-9]{4}-[A-Z2-9]{4}$' then
+    return jsonb_build_object('ok', false, 'error', 'Código de transferência inválido (use AW-XXXX-XXXX).');
+  end if;
+
   update aw_saves
-     set transfer_code = upper(trim(p_new_code)),
+     set transfer_code = v_code,
          updated_at = now()
    where session_token = p_token;
 
@@ -156,7 +271,7 @@ begin
     return jsonb_build_object('ok', false, 'error', 'Conta ainda não salva na nuvem.');
   end if;
 
-  return jsonb_build_object('ok', true, 'transfer_code', upper(trim(p_new_code)));
+  return jsonb_build_object('ok', true, 'transfer_code', v_code);
 end;
 $$;
 

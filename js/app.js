@@ -13,7 +13,7 @@ import {
   getAchievementState, countClaimableAchievements, claimAchievement,
   getPrestigeDamageMult, getPrestigeResetCost, getScaledStage, performPrestigeReset,
   getUnderworldBossState, completeUnderworldVictory
-} from './game.js?v=52';
+} from './game.js?v=63';
 import { sfx } from './sfx.js?v=33';
 import { ICONS, elIcon } from './icons.js?v=51';
 import { loadAssetBundle, hydrateGameAssets, resolveAsset } from './assets.js?v=33';
@@ -40,6 +40,7 @@ const modalRoot = document.getElementById('modal-root');
 const toastRoot = document.getElementById('toast-root');
 
 const fmt = n => Math.floor(n).toLocaleString('pt-BR');
+const escHtml = s => String(s ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 const starsStr = n => '★'.repeat(n);
 const faceStyle = (c, zoom = 1.38) => `--face-pos:${c.facePos || '50% 20%'};--face-zoom:${zoom};`;
 const titleWithArticle = c => `, ${c.article || 'a'} ${c.title}`;
@@ -2470,7 +2471,7 @@ function renderAccount() {
         <div style="font-size:11px;font-weight:800;color:#7dd3fc;text-transform:uppercase;letter-spacing:0.6px;">Código de Transferência</div>
         <div style="font-size:11px;color:#cbd5e1;margin-top:2px;">Use este código para carregar seu progresso em outro celular ou PC.</div>
         <div style="margin:10px 0;padding:10px;border-radius:10px;background:#020617;border:1px solid #334155;text-align:center;font-family:monospace;font-size:20px;font-weight:900;letter-spacing:2px;color:#fde047;">
-          ${state.transferCode}
+          ${escHtml(state.transferCode)}
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
           <button class="btn btn-gold btn-sm" id="btn-copy-code">Copiar Código</button>
@@ -2483,7 +2484,7 @@ function renderAccount() {
         <div style="font-size:11px;font-weight:800;color:#cbd5e1;text-transform:uppercase;letter-spacing:0.6px;">Token de Sessão</div>
         <div style="font-size:11px;color:#94a3b8;margin-top:2px;">Identificador único usado para vincular seu progresso no banco de dados.</div>
         <div style="margin:8px 0;padding:8px 10px;border-radius:9px;background:#020617;border:1px solid #334155;font-family:monospace;font-size:11px;color:#e2e8f0;word-break:break-all;">
-          ${maskedToken}
+          ${escHtml(maskedToken)}
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
           <button class="btn btn-ghost btn-sm" id="btn-toggle-token">${showSessionToken ? 'Ocultar Token' : 'Mostrar Token'}</button>

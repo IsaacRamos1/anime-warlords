@@ -7,13 +7,14 @@ import {
   loadState, saveState, resetSave, sanitizeLoadedState, xpForNextLevel, tickEnergy,
   getCharStats, getLevelUpCost, getTeamPower, getElementMultiplier,
   performGacha, levelUpChar, awakenChar, awakenAllChars, toggleTeamMember,
+  COMBINE_REQUIRED, getCombinableCountByRarity, combineSelectedCards,
   autoOptimizeTeam, runQuickQuest, claimDailyGift, completeStageVictory,
   ENERGY_REFILL_COSTS, getEnergyRefillInfo, refillEnergyWithGold,
   getBuildingUpgradeCost, getPendingBuildingIncome, collectBuildingIncome, upgradeBuilding,
   getAchievementState, countClaimableAchievements, claimAchievement,
   getPrestigeDamageMult, getPrestigeResetCost, getScaledStage, performPrestigeReset,
   getUnderworldBossState, completeUnderworldVictory
-} from './game.js?v=63';
+} from './game.js?v=66';
 import { sfx } from './sfx.js?v=33';
 import { ICONS, elIcon } from './icons.js?v=51';
 import { loadAssetBundle, hydrateGameAssets, resolveAsset } from './assets.js?v=33';
@@ -560,7 +561,7 @@ function renderGacha() {
   const curIcon = ICONS.gem;
   const curBalance = state.gems;
 
-  const showcaseIds = isGem ? ['kael', 'dante', 'seraphina'] : ['ren', 'kuro', 'ignis'];
+  const showcaseIds = isGem ? ['kael', 'britta', 'dante'] : ['ren', 'kuro', 'ignis'];
   const showcaseHtml = showcaseIds.map(id => {
     const c = CHAR_MAP[id];
     return `
@@ -584,7 +585,7 @@ function renderGacha() {
       <div class="gacha-showcase-info">
         <span class="gacha-showcase-pill">${isGem ? 'DESTAQUE MÍTICO 6★ • VOZ JP' : 'RECRUTAMENTO ÉPICO 4★'}</span>
         <div style="font-size:15px;font-weight:900;color:#fff;text-shadow:0 2px 8px #000;">
-          ${isGem ? 'Kael • Dante • Seraphina &amp; +2 Míticas' : 'Ren • Kuro • Ignis &amp; Heróis Clássicos'}
+          ${isGem ? 'Kael • Britta • Dante &amp; +3 Míticas' : 'Ren • Kuro • Ignis &amp; Heróis Clássicos'}
         </div>
       </div>
     </div>
@@ -896,6 +897,7 @@ function triggerSummon(mode, count) {
 // 3. COLLECTION SCREEN (Monster Warlords Grid + Team Builder)
 // ==========================================
 let teamEditMode = false;
+let selectedTeamSlot = null;
 
 function renderCollection() {
   // Owned characters first, then by rarity descending (6★ down to 1★), then power descending
@@ -977,32 +979,33 @@ function renderCollection() {
     }).join('');
 
   const totalDupes = Object.values(state.owned || {}).reduce((s, e) => s + Math.max(0, (e.count || 1) - 1), 0);
+  const canCombineAny = [1, 2, 3, 4, 5].some(r => getCombinableCountByRarity(state, r) >= COMBINE_REQUIRED);
   const teamPower = getTeamPower(state);
 
   const teamSlotsHtml = [0, 1, 2, 3].map(slotIdx => {
     const cid = state.team[slotIdx];
     const c = cid ? CHAR_MAP[cid] : null;
     const entry = cid ? state.owned[cid] : null;
+    const isSelected = teamEditMode && selectedTeamSlot === slotIdx;
     if (!c || !entry) {
       return `
-        <button type="button" class="team-slot-empty" data-empty-slot="1"
-          style="aspect-ratio:1/1.12;border-radius:12px;border:1.5px dashed ${teamEditMode ? '#38bdf8' : '#475569'};background:rgba(15,23,42,0.7);color:${teamEditMode ? '#7dd3fc' : '#64748b'};display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;cursor:pointer;">
+        <button type="button" class="team-slot-empty" data-team-slot="${slotIdx}"
+          style="aspect-ratio:1/1.12;border-radius:12px;border:1.5px dashed ${isSelected ? '#fde047' : (teamEditMode ? '#38bdf8' : '#475569')};background:${isSelected ? 'rgba(250,204,21,0.16)' : 'rgba(15,23,42,0.7)'};color:${isSelected ? '#fde047' : (teamEditMode ? '#7dd3fc' : '#64748b')};display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;cursor:pointer;${isSelected ? 'box-shadow:0 0 14px rgba(250,204,21,0.45);' : ''}">
           <span style="font-size:20px;font-weight:900;line-height:1;">+</span>
-          <span style="font-size:9px;font-weight:800;">Equipar</span>
+          <span style="font-size:9px;font-weight:800;">${isSelected ? 'Escolha' : 'Equipar'}</span>
         </button>
       `;
     }
     const pwr = getCharStats(cid, entry).power;
     return `
-      <div style="position:relative;display:flex;flex-direction:column;align-items:center;gap:3px;">
-        <button type="button" data-remove-team="${cid}" title="Remover ${c.name} da equipe"
-          style="position:absolute;top:-5px;right:-5px;z-index:5;width:20px;height:20px;border-radius:99px;border:1.5px solid #090d16;background:#e11d48;color:#fff;font-size:11px;font-weight:900;cursor:pointer;display:flex;align-items:center;justify-content:center;line-height:1;">✕</button>
-        <div class="col-card rarity-${c.rarity}" data-slot-open="${cid}" style="width:100%;aspect-ratio:1;cursor:pointer;">
+      <div style="position:relative;display:flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer;" data-team-slot="${slotIdx}">
+        <div class="col-card rarity-${c.rarity}" style="width:100%;aspect-ratio:1;${isSelected ? 'box-shadow:0 0 0 2.5px #fde047, 0 0 18px rgba(250,204,21,0.7);transform:scale(1.04);' : (teamEditMode ? 'box-shadow:0 0 0 1.5px rgba(56,189,248,0.55);' : '')}">
           <div class="img-clip"><img class="face-focus" src="${c.img}" alt="${c.name}" style="${faceStyle(c, 1.38)}" /></div>
           <span class="el-badge">${elIcon(c.element)}</span>
+          ${isSelected ? '<span class="team-badge" style="background:#eab308;color:#090d16;">TROCAR</span>' : ''}
           <div class="stars-bar">${starsStr(c.rarity)}</div>
         </div>
-        <div style="font-size:10px;font-weight:800;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;">${c.name}</div>
+        <div style="font-size:10px;font-weight:800;color:${isSelected ? '#fde047' : '#f8fafc'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;">${c.name}</div>
         <div style="font-size:9px;color:#fb923c;font-weight:800;margin-top:-2px;">Lv.${entry.level} • ${fmt(pwr)}</div>
       </div>
     `;
@@ -1012,7 +1015,10 @@ function renderCollection() {
     <div class="screen-pad">
       <div class="section-title">
         <h2>${ICONS.cards} Coleção (${ownedCount}/${CHARACTERS.length})</h2>
-        <div style="display:flex;gap:6px;align-items:center;">
+        <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
+          <button class="btn btn-primary btn-sm" id="btn-col-combine" title="Unir 5 cartas repetidas por 1 de raridade superior" style="${canCombineAny ? 'box-shadow:0 0 10px rgba(56,189,248,0.55);' : ''}">
+            Combinar${canCombineAny ? ' ★' : ''}
+          </button>
           <button class="btn btn-purple btn-sm" id="btn-col-fuse-all" ${totalDupes > 0 ? '' : 'disabled'} title="Fundir todas as cartas repetidas">
             ${ICONS.summon} Fundir${totalDupes > 0 ? ` (${totalDupes})` : ''}
           </button>
@@ -1060,6 +1066,11 @@ function renderCollection() {
     };
   });
 
+  document.getElementById('btn-col-combine').onclick = () => {
+    sfx.click();
+    openCombineModal();
+  };
+
   document.getElementById('btn-col-fuse-all').onclick = () => {
     const res = awakenAllChars(state);
     if (!res.ok) {
@@ -1082,56 +1093,295 @@ function renderCollection() {
 
   document.getElementById('btn-toggle-team-edit').onclick = () => {
     teamEditMode = !teamEditMode;
+    selectedTeamSlot = null;
     sfx.click();
     renderCollection();
   };
 
-  screenEl.querySelectorAll('[data-empty-slot]').forEach(btn => {
-    btn.onclick = () => {
-      teamEditMode = true;
-      sfx.click();
-      showToast('Toque em qualquer personagem abaixo para equipar na equipe!');
-      renderCollection();
-    };
-  });
-
-  screenEl.querySelectorAll('[data-remove-team]').forEach(btn => {
-    btn.onclick = e => {
-      e.stopPropagation();
-      const res = toggleTeamMember(state, btn.dataset.removeTeam);
-      if (!res.ok) {
-        showToast(res.reason || 'Não foi possível remover.', 'error');
+  screenEl.querySelectorAll('[data-team-slot]').forEach(el => {
+    el.onclick = () => {
+      const slotIdx = Number(el.dataset.teamSlot);
+      const cid = state.team[slotIdx];
+      if (!teamEditMode) {
+        if (cid) {
+          openCharModal(cid);
+        } else {
+          teamEditMode = true;
+          selectedTeamSlot = slotIdx;
+          sfx.click();
+          renderCollection();
+        }
         return;
       }
+      selectedTeamSlot = selectedTeamSlot === slotIdx ? null : slotIdx;
       sfx.click();
-      updateHUD();
       renderCollection();
     };
-  });
-
-  screenEl.querySelectorAll('[data-slot-open]').forEach(el => {
-    el.onclick = () => openCharModal(el.dataset.slotOpen);
   });
 
   screenEl.querySelectorAll('[data-char-id]').forEach(el => {
     el.onclick = () => {
       const cid = el.dataset.charId;
-      if (teamEditMode) {
-        const wasInTeam = state.team.includes(cid);
-        const res = toggleTeamMember(state, cid);
-        if (!res.ok) {
-          showToast(res.reason || 'Time cheio (máx. 4)! Remova alguém clicando no ✕ acima.', 'error');
+      if (!teamEditMode) {
+        openCharModal(cid);
+        return;
+      }
+
+      // Dynamic Swap: if a team slot is selected, put cid into that slot (swapping if already in team!)
+      if (selectedTeamSlot !== null) {
+        const existingIdx = state.team.indexOf(cid);
+        if (existingIdx === selectedTeamSlot) {
+          selectedTeamSlot = null;
+          sfx.click();
+          renderCollection();
           return;
         }
+        if (existingIdx >= 0) {
+          // Swap positions inside the team
+          const oldId = state.team[selectedTeamSlot];
+          state.team[selectedTeamSlot] = cid;
+          if (oldId) state.team[existingIdx] = oldId;
+          else state.team.splice(existingIdx, 1);
+        } else {
+          const oldId = state.team[selectedTeamSlot];
+          if (selectedTeamSlot < state.team.length) {
+            state.team[selectedTeamSlot] = cid;
+            showToast(`${CHAR_MAP[cid].name} entrou no lugar de ${CHAR_MAP[oldId].name}!`);
+          } else {
+            state.team.push(cid);
+            showToast(`${CHAR_MAP[cid].name} equipada na equipe!`);
+          }
+        }
+        saveState(state);
         sfx.upgrade();
         updateHUD();
-        showToast(wasInTeam ? `${CHAR_MAP[cid].name} removida da equipe.` : `${CHAR_MAP[cid].name} equipada na equipe!`);
+        selectedTeamSlot = null;
+        renderCollection();
+        return;
+      }
+
+      // If no slot was selected yet: fill an empty slot if available, otherwise remind to pick who to replace
+      if (!state.team.includes(cid) && state.team.length < 4) {
+        state.team.push(cid);
+        saveState(state);
+        sfx.upgrade();
+        updateHUD();
+        showToast(`${CHAR_MAP[cid].name} equipada na equipe!`);
         renderCollection();
       } else {
-        openCharModal(cid);
+        sfx.click();
+        showToast('Toque primeiro em quem você quer substituir no time!');
       }
     };
   });
+}
+
+let combineRarity = 1;
+let combineSlots = []; // array of up to 5 charIds selected by the player
+
+function openCombineModal(lastResult = null) {
+  const srcInfo = RARITIES[combineRarity];
+  const dstInfo = RARITIES[combineRarity + 1];
+
+  // Count how many times each charId is currently placed in combineSlots
+  const usedMap = {};
+  for (const cid of combineSlots) usedMap[cid] = (usedMap[cid] || 0) + 1;
+
+  // Rarity selector tabs (1★ -> 2★ up to 5★ -> 6★)
+  const rarTabsHtml = [1, 2, 3, 4, 5].map(r => {
+    const availCount = getCombinableCountByRarity(state, r);
+    const active = combineRarity === r;
+    const ready = availCount >= COMBINE_REQUIRED;
+    return `
+      <button type="button" class="filter-pill ${active ? 'active' : ''}" data-comb-tab="${r}"
+        style="flex:1;justify-content:center;${!active && ready ? `border-color:${RARITIES[r + 1].color};color:${RARITIES[r + 1].color};` : ''}">
+        ${r}★→${r + 1}★ <small style="opacity:0.85;">(${availCount})</small>
+      </button>
+    `;
+  }).join('');
+
+  // 5 Interactive Altar Slots
+  const slotsHtml = [0, 1, 2, 3, 4].map(i => {
+    const cid = combineSlots[i];
+    const c = cid ? CHAR_MAP[cid] : null;
+    if (!c) {
+      return `
+        <div style="aspect-ratio:1;border-radius:11px;border:1.5px dashed #475569;background:#020617;display:flex;align-items:center;justify-content:center;color:#475569;font-size:16px;font-weight:900;">
+          ${i + 1}
+        </div>
+      `;
+    }
+    return `
+      <div data-remove-slot="${i}" title="Toque para remover ${c.name}" style="position:relative;cursor:pointer;">
+        <div class="col-card rarity-${c.rarity}" style="width:100%;aspect-ratio:1;">
+          <div class="img-clip"><img class="face-focus" src="${c.img}" alt="${c.name}" style="${faceStyle(c, 1.35)}" /></div>
+          <span class="el-badge">${elIcon(c.element)}</span>
+        </div>
+        <span style="position:absolute;top:-5px;right:-5px;width:18px;height:18px;border-radius:99px;background:#e11d48;color:#fff;font-size:10px;font-weight:900;display:flex;align-items:center;justify-content:center;border:1.5px solid #090d16;">✕</span>
+      </div>
+    `;
+  }).join('');
+
+  // Eligible owned cards of selected rarity (any card not protected by being in active team!)
+  const getAvailForChar = cid => {
+    const entry = state.owned[cid];
+    if (!entry) return 0;
+    const inTeam = state.team.includes(cid);
+    return inTeam ? Math.max(0, (entry.count || 1) - 1) : (entry.count || 0);
+  };
+
+  const eligible = CHARACTERS
+    .filter(c => c.rarity === combineRarity && state.owned[c.id] && getAvailForChar(c.id) > 0)
+    .sort((a, b) => getAvailForChar(b.id) - getAvailForChar(a.id));
+
+  const pickerHtml = eligible.length === 0
+    ? `<div style="grid-column:1/-1;text-align:center;padding:18px 8px;color:#94a3b8;font-size:11px;">Nenhuma carta <strong>${combineRarity}★</strong> disponível fora do time ativo.</div>`
+    : eligible.map(c => {
+      const totalAvail = getAvailForChar(c.id);
+      const used = usedMap[c.id] || 0;
+      const left = totalAvail - used;
+      const disabled = left <= 0 || combineSlots.length >= COMBINE_REQUIRED;
+      return `
+        <div data-pick-card="${c.id}" style="cursor:${disabled ? 'not-allowed' : 'pointer'};opacity:${disabled ? '0.4' : '1'};text-align:center;">
+          <div class="col-card rarity-${c.rarity}" style="width:100%;aspect-ratio:1;${used > 0 ? 'box-shadow:0 0 0 2px #38bdf8;' : ''}">
+            <div class="img-clip"><img class="face-focus" src="${c.img}" alt="${c.name}" style="${faceStyle(c, 1.38)}" /></div>
+            <span class="el-badge">${elIcon(c.element)}</span>
+            ${used > 0 ? `<span class="team-badge" style="background:#0284c7;">-${used}</span>` : ''}
+          </div>
+          <div style="font-size:10px;font-weight:800;color:#f8fafc;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${c.name}</div>
+          <div style="font-size:9px;color:${left > 0 ? '#4ade80' : '#94a3b8'};font-weight:800;">Disp: x${left}</div>
+        </div>
+      `;
+    }).join('');
+
+  const resultHtml = lastResult ? (() => {
+    const c = lastResult.char;
+    const rar = RARITIES[c.rarity];
+    return `
+      <div style="margin-bottom:10px;padding:10px;border-radius:14px;background:linear-gradient(135deg,rgba(15,23,42,0.96),rgba(30,41,59,0.92));border:1.5px solid ${rar.color};display:flex;align-items:center;gap:10px;box-shadow:0 0 18px ${rar.glow};">
+        <div class="col-card rarity-${c.rarity}" style="width:58px;height:58px;flex-shrink:0;">
+          <div class="img-clip"><img class="face-focus" src="${c.img}" alt="${c.name}" style="${faceStyle(c, 1.35)}" /></div>
+        </div>
+        <div style="min-width:0;">
+          <div style="font-size:10px;font-weight:900;color:${rar.color};">${lastResult.isNew ? 'NOVO DESBLOQUEIO! • ' : ''}${starsStr(c.rarity)} ${rar.name.toUpperCase()}</div>
+          <div style="font-size:15px;font-weight:900;color:#fff;">${c.name}${titleWithArticle(c)}</div>
+          <div style="font-size:11px;color:#cbd5e1;">${elIcon(c.element)} ${ELEMENTS[c.element].name} • ${c.skill}</div>
+        </div>
+      </div>
+    `;
+  })() : '';
+
+  const readyToCombine = combineSlots.length === COMBINE_REQUIRED;
+
+  openModal(`
+    <div class="modal-box" style="max-height:88vh;overflow-y:auto;">
+      <button class="modal-close" id="close-combine">✕</button>
+      <h3 style="color:#fde047;font-size:17px;margin-bottom:4px;">Altar de Combinação</h3>
+      <p style="font-size:11px;color:#cbd5e1;line-height:1.4;margin-bottom:10px;">
+        Escolha quaisquer <strong>5 cartas da mesma raridade</strong> abaixo para forjar <strong>1 carta aleatória</strong> de raridade superior! (Personagens equipadas no time ativo ficam protegidas.)
+      </p>
+
+      ${resultHtml}
+
+      <div style="display:flex;gap:4px;margin-bottom:10px;flex-wrap:wrap;">${rarTabsHtml}</div>
+
+      <!-- 5 SACRIFICE SLOTS -->
+      <div style="background:#0f172a;border:1.5px solid ${readyToCombine ? dstInfo.color : '#334155'};border-radius:14px;padding:10px;margin-bottom:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <span style="font-size:11px;font-weight:900;color:${dstInfo.color};">Slots (${combineSlots.length}/5) → 1× ${combineRarity + 1}★ ${dstInfo.name}</span>
+          <div style="display:flex;gap:5px;">
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-comb-autofill" style="padding:4px 7px;font-size:10px;">Auto 5</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-comb-clear" style="padding:4px 7px;font-size:10px;" ${combineSlots.length ? '' : 'disabled'}>Limpar</button>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-bottom:10px;">
+          ${slotsHtml}
+        </div>
+        <button type="button" class="btn ${readyToCombine ? 'btn-gold' : 'btn-ghost'}" id="btn-comb-execute" style="width:100%;padding:10px;" ${readyToCombine ? '' : 'disabled'}>
+          ${readyToCombine ? `Combinar 5× ${combineRarity}★ → 1× ${combineRarity + 1}★!` : `Selecione mais ${COMBINE_REQUIRED - combineSlots.length} carta(s) ${combineRarity}★`}
+        </button>
+      </div>
+
+      <!-- PICKER GRID -->
+      <div style="font-size:11px;font-weight:800;color:#cbd5e1;margin-bottom:6px;">Toque nas suas cartas ${combineRarity}★ disponíveis para escolher:</div>
+      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;">
+        ${pickerHtml}
+      </div>
+    </div>
+  `);
+
+  document.getElementById('close-combine').onclick = () => {
+    combineSlots = [];
+    closeModal();
+    renderCollection();
+  };
+
+  modalRoot.querySelectorAll('[data-comb-tab]').forEach(btn => {
+    btn.onclick = () => {
+      combineRarity = Number(btn.dataset.combTab);
+      combineSlots = [];
+      sfx.click();
+      openCombineModal(null);
+    };
+  });
+
+  modalRoot.querySelectorAll('[data-remove-slot]').forEach(el => {
+    el.onclick = () => {
+      const idx = Number(el.dataset.removeSlot);
+      combineSlots.splice(idx, 1);
+      sfx.click();
+      openCombineModal(null);
+    };
+  });
+
+  modalRoot.querySelectorAll('[data-pick-card]').forEach(el => {
+    el.onclick = () => {
+      if (combineSlots.length >= COMBINE_REQUIRED) return;
+      const cid = el.dataset.pickCard;
+      const totalAvail = getAvailForChar(cid);
+      const curUsed = combineSlots.filter(x => x === cid).length;
+      if (curUsed >= totalAvail) return;
+      combineSlots.push(cid);
+      sfx.click();
+      openCombineModal(null);
+    };
+  });
+
+  document.getElementById('btn-comb-clear').onclick = () => {
+    combineSlots = [];
+    sfx.click();
+    openCombineModal(null);
+  };
+
+  document.getElementById('btn-comb-autofill').onclick = () => {
+    combineSlots = [];
+    for (const c of eligible) {
+      const avail = getAvailForChar(c.id);
+      for (let k = 0; k < avail && combineSlots.length < COMBINE_REQUIRED; k++) {
+        combineSlots.push(c.id);
+      }
+      if (combineSlots.length >= COMBINE_REQUIRED) break;
+    }
+    sfx.click();
+    openCombineModal(null);
+  };
+
+  document.getElementById('btn-comb-execute').onclick = () => {
+    const res = combineSelectedCards(state, combineRarity, combineSlots);
+    if (!res.ok) {
+      showToast(res.reason, 'error');
+      return;
+    }
+    combineSlots = [];
+    if (res.char.rarity >= 6 && res.char.voice) {
+      sfx.playVoice(res.char.voice);
+    } else {
+      sfx.summonReveal(res.char.rarity);
+    }
+    updateHUD();
+    showToast(`Você forjou ${res.char.name} (${res.char.rarity}★)!`);
+    openCombineModal(res);
+  };
 }
 
 function openCharModal(charId) {
@@ -1771,6 +2021,10 @@ function startAutoBattle(stageId, isUnderworld = false) {
       }
 
       const atkBuffMult = 1 + (ally.atkBuffTurns > 0 ? ally.atkBuffPct : 0);
+      if (ally.atkBuffTurns > 0) {
+        ally.atkBuffTurns -= 1;
+        if (ally.atkBuffTurns === 0) ally.atkBuffPct = 0;
+      }
       const defBreakMult = 1 + (enemy.defBreakTurns > 0 ? enemy.defBreakPct : 0);
       const prestigeMult = getPrestigeDamageMult(state);
       const critChance = 0.16 + extraCrit;
@@ -1808,7 +2062,7 @@ function startAutoBattle(stageId, isUnderworld = false) {
           if (ef.type === 'lifesteal' && val > 0) {
             const healed = Math.max(1, Math.round(dmg * val));
             ally.hp = Math.min(ally.maxHp, ally.hp + healed);
-            updateAllyBar(ally, idx);
+            updateAllyBar(ally, idx, true);
             fxNotes.push(`<span style="color:#fb7185;">🩸 +${fmt(healed)} HP</span>`);
           } else if (ef.type === 'shield' && val > 0) {
             const sh = Math.max(1, Math.round(ally.maxHp * val));
@@ -1838,7 +2092,7 @@ function startAutoBattle(stageId, isUnderworld = false) {
             fxNotes.push(`<span style="color:#c084fc;">💔 Quebra DEF -${Math.round(val * 100)}%</span>`);
           } else if (ef.type === 'dot' && val > 0) {
             const t = ef.turns || 2;
-            const tick = Math.max(1, Math.round(ally.atk * val));
+            const tick = Math.max(1, Math.round(ally.atk * prestigeMult * atkBuffMult * val));
             enemy.dotDmg = Math.max(enemy.dotDmg, tick);
             enemy.dotTurns = Math.max(enemy.dotTurns, t);
             fxNotes.push(`<span style="color:#fb923c;">🔥 Dano Contínuo (${fmt(tick)}/t)</span>`);
@@ -1849,14 +2103,14 @@ function startAutoBattle(stageId, isUnderworld = false) {
             if (tAlly) {
               const healed = Math.round(tAlly.maxHp * val);
               tAlly.hp = Math.min(tAlly.maxHp, tAlly.hp + healed);
-              updateAllyBar(tAlly, allies.indexOf(tAlly));
+              updateAllyBar(tAlly, allies.indexOf(tAlly), true);
               fxNotes.push(`<span style="color:#4ade80;">💚 Curou ${tAlly.name} +${fmt(healed)}</span>`);
             }
           } else if (ef.type === 'heal_team' && val > 0) {
             allies.forEach((a, i) => {
               if (a.hp > 0) {
                 a.hp = Math.min(a.maxHp, a.hp + Math.round(a.maxHp * val));
-                updateAllyBar(a, i);
+                updateAllyBar(a, i, true);
               }
             });
             fxNotes.push(`<span style="color:#4ade80;">💖 Cura Grupo +${Math.round(val * 100)}%</span>`);
@@ -1867,14 +2121,14 @@ function startAutoBattle(stageId, isUnderworld = false) {
               const fIdx = allies.indexOf(fallen);
               fallen.hp = Math.max(1, Math.round(fallen.maxHp * (ef.revivePct || 0.35)));
               document.getElementById(`ally-${fIdx}`)?.classList.remove('ko');
-              updateAllyBar(fallen, fIdx);
+              updateAllyBar(fallen, fIdx, true);
               revivedName = fallen.name;
             }
             if (val > 0) {
               allies.forEach((a, i) => {
                 if (a.hp > 0 && a.name !== revivedName) {
                   a.hp = Math.min(a.maxHp, a.hp + Math.round(a.maxHp * val));
-                  updateAllyBar(a, i);
+                  updateAllyBar(a, i, true);
                 }
               });
             }
@@ -1924,11 +2178,6 @@ function startAutoBattle(stageId, isUnderworld = false) {
           updateAllyBar(ally, idx);
           healText = ` <span style="color:#4ade80;">(+${fmt(healed)} HP)</span>`;
         }
-      }
-
-      if (ally.atkBuffTurns > 0) {
-        ally.atkBuffTurns -= 1;
-        if (ally.atkBuffTurns === 0) ally.atkBuffPct = 0;
       }
 
       const allyEl = document.getElementById(`ally-${idx}`);

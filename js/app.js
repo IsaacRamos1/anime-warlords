@@ -892,8 +892,10 @@ function triggerSummon(mode, count) {
 }
 
 // ==========================================
-// 3. COLLECTION SCREEN (Monster Warlords Grid)
+// 3. COLLECTION SCREEN (Monster Warlords Grid + Team Builder)
 // ==========================================
+let teamEditMode = false;
+
 function renderCollection() {
   // Owned characters first, then by rarity descending (6★ down to 1★), then power descending
   const sorted = [...CHARACTERS].sort((a, b) => {
@@ -948,12 +950,19 @@ function renderCollection() {
         `;
       }
       const charPower = getCharStats(c.id, entry).power;
+      const editBorder = teamEditMode
+        ? (inTeam ? 'box-shadow:0 0 0 2px #4ade80, 0 0 14px rgba(74,222,128,0.45);' : 'box-shadow:0 0 0 1.5px rgba(56,189,248,0.65);')
+        : '';
       return `
         <div class="col-card-wrap" data-char-id="${c.id}">
-          <div class="col-card rarity-${c.rarity}">
+          <div class="col-card rarity-${c.rarity}" style="${editBorder}">
             <div class="img-clip"><img class="face-focus" src="${c.img}" alt="${c.name}" style="${faceStyle(c, 1.38)}" /></div>
             <span class="el-badge">${elIcon(c.element)}</span>
-            ${inTeam ? '<span class="team-badge">TIME</span>' : ''}
+            ${teamEditMode
+              ? (inTeam
+                  ? '<span class="team-badge" style="background:#16a34a;">✓ TIME</span>'
+                  : '<span class="team-badge" style="background:#0284c7;">+ EQUIPAR</span>')
+              : (inTeam ? '<span class="team-badge">TIME</span>' : '')}
             ${entry.awake > 0 ? `<span class="awake-badge">+${entry.awake}</span>` : ''}
             <div class="stars-bar">${starsStr(c.rarity)}</div>
           </div>
@@ -967,6 +976,36 @@ function renderCollection() {
     }).join('');
 
   const totalDupes = Object.values(state.owned || {}).reduce((s, e) => s + Math.max(0, (e.count || 1) - 1), 0);
+  const teamPower = getTeamPower(state);
+
+  const teamSlotsHtml = [0, 1, 2, 3].map(slotIdx => {
+    const cid = state.team[slotIdx];
+    const c = cid ? CHAR_MAP[cid] : null;
+    const entry = cid ? state.owned[cid] : null;
+    if (!c || !entry) {
+      return `
+        <button type="button" class="team-slot-empty" data-empty-slot="1"
+          style="aspect-ratio:1/1.12;border-radius:12px;border:1.5px dashed ${teamEditMode ? '#38bdf8' : '#475569'};background:rgba(15,23,42,0.7);color:${teamEditMode ? '#7dd3fc' : '#64748b'};display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;cursor:pointer;">
+          <span style="font-size:20px;font-weight:900;line-height:1;">+</span>
+          <span style="font-size:9px;font-weight:800;">Equipar</span>
+        </button>
+      `;
+    }
+    const pwr = getCharStats(cid, entry).power;
+    return `
+      <div style="position:relative;display:flex;flex-direction:column;align-items:center;gap:3px;">
+        <button type="button" data-remove-team="${cid}" title="Remover ${c.name} da equipe"
+          style="position:absolute;top:-5px;right:-5px;z-index:5;width:20px;height:20px;border-radius:99px;border:1.5px solid #090d16;background:#e11d48;color:#fff;font-size:11px;font-weight:900;cursor:pointer;display:flex;align-items:center;justify-content:center;line-height:1;">✕</button>
+        <div class="col-card rarity-${c.rarity}" data-slot-open="${cid}" style="width:100%;aspect-ratio:1;cursor:pointer;">
+          <div class="img-clip"><img class="face-focus" src="${c.img}" alt="${c.name}" style="${faceStyle(c, 1.38)}" /></div>
+          <span class="el-badge">${elIcon(c.element)}</span>
+          <div class="stars-bar">${starsStr(c.rarity)}</div>
+        </div>
+        <div style="font-size:10px;font-weight:800;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;">${c.name}</div>
+        <div style="font-size:9px;color:#fb923c;font-weight:800;margin-top:-2px;">Lv.${entry.level} • ${fmt(pwr)}</div>
+      </div>
+    `;
+  }).join('');
 
   screenEl.innerHTML = `
     <div class="screen-pad">
@@ -977,6 +1016,22 @@ function renderCollection() {
             ${ICONS.summon} Fundir${totalDupes > 0 ? ` (${totalDupes})` : ''}
           </button>
           <button class="btn btn-gold btn-sm" id="btn-col-auto">${ICONS.energy} Auto-Time</button>
+        </div>
+      </div>
+
+      <!-- TEAM FORMATION AREA -->
+      <div style="background:linear-gradient(135deg,rgba(30,41,59,0.78),rgba(9,13,22,0.92));border:1.5px solid ${teamEditMode ? 'rgba(56,189,248,0.7)' : 'rgba(250,204,21,0.32)'};border-radius:16px;padding:11px;margin-bottom:12px;backdrop-filter:blur(10px);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:6px;">
+          <div>
+            <div style="font-size:12px;font-weight:900;color:#fde047;">${ICONS.swords} Formação da Equipe (${state.team.length}/4)</div>
+            <div style="font-size:10px;color:#cbd5e1;">Poder Total: <strong style="color:#fb923c;">${fmt(teamPower)}</strong></div>
+          </div>
+          <button class="btn ${teamEditMode ? 'btn-green' : 'btn-primary'} btn-sm" id="btn-toggle-team-edit">
+            ${teamEditMode ? '✓ Concluir' : 'Editar Time'}
+          </button>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;align-items:start;">
+          ${teamSlotsHtml}
         </div>
       </div>
 
@@ -1024,8 +1079,57 @@ function renderCollection() {
     renderCollection();
   };
 
+  document.getElementById('btn-toggle-team-edit').onclick = () => {
+    teamEditMode = !teamEditMode;
+    sfx.click();
+    renderCollection();
+  };
+
+  screenEl.querySelectorAll('[data-empty-slot]').forEach(btn => {
+    btn.onclick = () => {
+      teamEditMode = true;
+      sfx.click();
+      showToast('Toque em qualquer personagem abaixo para equipar na equipe!');
+      renderCollection();
+    };
+  });
+
+  screenEl.querySelectorAll('[data-remove-team]').forEach(btn => {
+    btn.onclick = e => {
+      e.stopPropagation();
+      const res = toggleTeamMember(state, btn.dataset.removeTeam);
+      if (!res.ok) {
+        showToast(res.reason || 'Não foi possível remover.', 'error');
+        return;
+      }
+      sfx.click();
+      updateHUD();
+      renderCollection();
+    };
+  });
+
+  screenEl.querySelectorAll('[data-slot-open]').forEach(el => {
+    el.onclick = () => openCharModal(el.dataset.slotOpen);
+  });
+
   screenEl.querySelectorAll('[data-char-id]').forEach(el => {
-    el.onclick = () => openCharModal(el.dataset.charId);
+    el.onclick = () => {
+      const cid = el.dataset.charId;
+      if (teamEditMode) {
+        const wasInTeam = state.team.includes(cid);
+        const res = toggleTeamMember(state, cid);
+        if (!res.ok) {
+          showToast(res.reason || 'Time cheio (máx. 4)! Remova alguém clicando no ✕ acima.', 'error');
+          return;
+        }
+        sfx.upgrade();
+        updateHUD();
+        showToast(wasInTeam ? `${CHAR_MAP[cid].name} removida da equipe.` : `${CHAR_MAP[cid].name} equipada na equipe!`);
+        renderCollection();
+      } else {
+        openCharModal(cid);
+      }
+    };
   });
 }
 
@@ -2564,7 +2668,7 @@ async function bootApp() {
   const fillEl = document.getElementById('boot-bar-fill');
   const pctEl = document.getElementById('boot-pct');
 
-  await loadAssetBundle('assets/bundle.pak?v=53', pct => {
+  await loadAssetBundle('assets/bundle.pak?v=58', pct => {
     if (fillEl) fillEl.style.width = `${pct}%`;
     if (pctEl) pctEl.textContent = `Carregando recursos... ${pct}%`;
   });

@@ -2,7 +2,7 @@
 // ANIME WARLORDS — State, Gacha & Mechanics
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=53';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=62';
 import { generateSessionToken, generateTransferCode, scheduleCloudSave } from './cloud.js?v=52';
 
 const SAVE_KEY = 'anime_warlords_save_v1';

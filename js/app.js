@@ -2,7 +2,7 @@
 // ANIME WARLORDS — UI & Screen Controller
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=53';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=62';
 import {
   loadState, saveState, resetSave, sanitizeLoadedState, xpForNextLevel, tickEnergy,
   getCharStats, getLevelUpCost, getTeamPower, getElementMultiplier,
@@ -1813,6 +1813,14 @@ function startAutoBattle(stageId, isUnderworld = false) {
             const sh = Math.max(1, Math.round(ally.maxHp * val));
             ally.shield = Math.max(ally.shield, sh);
             fxNotes.push(`<span style="color:#38bdf8;">🛡️ Escudo +${fmt(sh)}</span>`);
+          } else if (ef.type === 'shield_team' && val > 0) {
+            allies.forEach(a => {
+              if (a.hp > 0) {
+                const sh = Math.max(1, Math.round(a.maxHp * val));
+                a.shield = Math.max(a.shield, sh);
+              }
+            });
+            fxNotes.push(`<span style="color:#38bdf8;">🛡️ Escudo Grupo +${Math.round(val * 100)}%</span>`);
           } else if (ef.type === 'atk_buff' && val > 0) {
             const t = ef.turns || 2;
             allies.forEach(a => {
@@ -2004,8 +2012,8 @@ function startAutoBattle(stageId, isUnderworld = false) {
             const h = Math.max(1, Math.round(dmg * 0.30));
             enemy.hp = Math.min(enemy.maxHp, enemy.hp + h);
             bossFxNotes.push(`🩸 +${fmt(h)} HP`);
-          } else if (ef.type === 'shield') {
-            const sh = Math.round(enemy.maxHp * 0.12);
+          } else if (ef.type === 'shield' || ef.type === 'shield_team') {
+            const sh = Math.round(enemy.maxHp * (ef.type === 'shield_team' ? 0.08 : 0.12));
             enemy.shield = Math.max(enemy.shield, sh);
             bossFxNotes.push(`🛡️ Escudo +${fmt(sh)}`);
           } else if (ef.type === 'atk_buff') {
@@ -2668,7 +2676,7 @@ async function bootApp() {
   const fillEl = document.getElementById('boot-bar-fill');
   const pctEl = document.getElementById('boot-pct');
 
-  await loadAssetBundle('assets/bundle.pak?v=58', pct => {
+  await loadAssetBundle('assets/bundle.pak?v=62', pct => {
     if (fillEl) fillEl.style.width = `${pct}%`;
     if (pctEl) pctEl.textContent = `Carregando recursos... ${pct}%`;
   });

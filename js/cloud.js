@@ -216,3 +216,10 @@ export async function claimSeasonReward(token, rewardId) {
     p_reward_id: Number(rewardId),
   });
 }
+
+export async function setPvpOptOut(token, optOut) {
+  return callRpc('aw_set_pvp_opt_out', {
+    p_token: token,
+    p_opt_out: Boolean(optOut),
+  });
+}

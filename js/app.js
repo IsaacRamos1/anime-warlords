@@ -22,8 +22,8 @@ import {
   isCloudConfigured, cloudStatus, pushCloudSave, loadCloudByCode,
   syncCloudByToken, rotateCloudCode, generateTransferCode,
   updateCloudTeamMeta, setCloudPlayerName, fetchArenaHub,
-  arenaTicketAction, reportPvpResult, claimSeasonReward
-} from './cloud.js?v=71';
+  arenaTicketAction, reportPvpResult, claimSeasonReward, setPvpOptOut
+} from './cloud.js?v=73';
 import { initAmbientVfx, setVfxTheme } from './vfx.js?v=54';
 
 let state = loadState();
@@ -3062,7 +3062,17 @@ async function renderArena(forceReload = false) {
   let bodyHtml = '';
   if (arenaSubTab === 'duels') {
     const opps = hub.opponents || [];
-    if (opps.length === 0) {
+    if (me.pvp_opt_out) {
+      bodyHtml = `
+        <div style="padding:22px 14px;border-radius:14px;background:rgba(56,189,248,0.08);border:1.5px solid rgba(56,189,248,0.45);text-align:center;">
+          <div style="font-size:14px;font-weight:900;color:#7dd3fc;margin-bottom:6px;">Modo Pacifico Ativo (Recusar Duelos)</div>
+          <div style="font-size:12px;color:#cbd5e1;line-height:1.5;margin-bottom:12px;">
+            Ninguem pode desafiar sua equipe enquanto esta protecao estiver ligada. Para atacar outros jogadores, desative o modo Recusar Duelos.
+          </div>
+          <button class="btn btn-primary btn-sm" id="btn-disable-pvp-optout">Permitir Duelos Novamente</button>
+        </div>
+      `;
+    } else if (opps.length === 0) {
       bodyHtml = `
         <div style="padding:24px 14px;border-radius:14px;background:#0f172a;border:1px dashed #334155;text-align:center;color:#94a3b8;font-size:12px;line-height:1.55;">
           Nenhum outro jogador registrado na Arena ainda.<br/>
@@ -3105,9 +3115,11 @@ async function renderArena(forceReload = false) {
         `;
       }).join('');
     }
-    bodyHtml += `
-      <button class="btn btn-ghost btn-sm" id="btn-arena-refresh" style="width:100%;margin-top:4px;">Atualizar Oponentes</button>
-    `;
+    if (!me.pvp_opt_out) {
+      bodyHtml += `
+        <button class="btn btn-ghost btn-sm" id="btn-arena-refresh" style="width:100%;margin-top:4px;">Atualizar Oponentes</button>
+      `;
+    }
   } else {
     const rows = hub.top20 || [];
     bodyHtml = rows.length === 0
@@ -3162,7 +3174,7 @@ async function renderArena(forceReload = false) {
           <span style="color:#fb923c;font-weight:800;">3o: 500 ${ICONS.gem}</span>
         </div>
 
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
           <div style="font-size:12px;color:#e2e8f0;">
             Ingressos hoje: <strong style="color:${me.tickets_left > 0 ? '#4ade80' : '#fb7185'};">${me.tickets_left}</strong>
             <span style="font-size:10px;color:#94a3b8;">(6 diarios)</span>
@@ -3171,6 +3183,18 @@ async function renderArena(forceReload = false) {
             ? `<button class="btn btn-gold btn-sm" id="btn-buy-arena-ticket">+1 Ingresso (${fmt(nextExtraCost)}G)</button>`
             : `<span style="font-size:10px;color:#94a3b8;">Extras de hoje esgotados (2/2)</span>`
           }
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding-top:8px;border-top:1px solid rgba(148,163,184,0.2);">
+          <div style="font-size:11px;color:#cbd5e1;">
+            Modo Pacifico:
+            <strong style="color:${me.pvp_opt_out ? '#7dd3fc' : '#4ade80'};">
+              ${me.pvp_opt_out ? 'Recusando Duelos' : 'Aberto a Duelos'}
+            </strong>
+          </div>
+          <button class="btn ${me.pvp_opt_out ? 'btn-primary' : 'btn-ghost'} btn-sm" id="btn-toggle-pvp-optout">
+            ${me.pvp_opt_out ? 'Permitir Duelos' : 'Recusar Duelos'}
+          </button>
         </div>
       </div>
 
@@ -3196,6 +3220,19 @@ async function renderArena(forceReload = false) {
     sfx.click();
     renderArena(true);
   });
+
+  const handleToggleOptOut = async (nextVal) => {
+    sfx.click();
+    const res = await setPvpOptOut(state.sessionToken, nextVal);
+    if (!res.ok) {
+      showToast(res.error || 'Erro ao alterar modo de duelos.', 'error');
+      return;
+    }
+    showToast(nextVal ? 'Modo Pacifico ativado: sua equipe nao pode ser desafiada.' : 'Duelos liberados! Voce ja pode atacar e ser desafiado.');
+    renderArena(true);
+  };
+  document.getElementById('btn-toggle-pvp-optout')?.addEventListener('click', () => handleToggleOptOut(!me.pvp_opt_out));
+  document.getElementById('btn-disable-pvp-optout')?.addEventListener('click', () => handleToggleOptOut(false));
 
   document.getElementById('btn-buy-arena-ticket')?.addEventListener('click', async () => {
     if (state.gold < nextExtraCost) {

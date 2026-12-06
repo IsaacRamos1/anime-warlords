@@ -3,7 +3,7 @@
 // ==========================================
 
 import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=70';
-import { generateSessionToken, generateTransferCode, scheduleCloudSave } from './cloud.js?v=52';
+import { generateSessionToken, generateTransferCode, scheduleCloudSave, updateCloudTeamMeta } from './cloud.js?v=71';
 
 const SAVE_KEY = 'anime_warlords_save_v1';
 const ENERGY_REGEN_SECONDS = 25; // Fast & fun regen (1 energy every 25s)
@@ -11,6 +11,8 @@ const ENERGY_REGEN_SECONDS = 25; // Fast & fun regen (1 energy every 25s)
 export function createInitialState() {
   return {
     playerName: 'Comandante',
+    nameConfirmed: false,
+    lastSeenUpdate: '',
     sessionToken: generateSessionToken(),
     transferCode: generateTransferCode(),
     cloudRevision: 0,
@@ -56,6 +58,8 @@ export function sanitizeLoadedState(parsed) {
   const base = createInitialState();
   const merged = { ...base, ...(parsed || {}) };
   merged.playerName = sanitizePlayerName(merged.playerName);
+  merged.nameConfirmed = Boolean(merged.nameConfirmed && merged.playerName.toLowerCase() !== 'comandante');
+  if (typeof merged.lastSeenUpdate !== 'string') merged.lastSeenUpdate = '';
   if (!merged.sessionToken || typeof merged.sessionToken !== 'string' || !/^[a-fA-F0-9]{32}$/.test(merged.sessionToken)) {
     merged.sessionToken = generateSessionToken();
   }
@@ -113,10 +117,30 @@ export function loadState() {
   }
 }
 
+export function buildTeamSnapshot(state) {
+  return (state.team || [])
+    .filter(id => CHAR_MAP[id] && state.owned?.[id])
+    .slice(0, 4)
+    .map(id => ({
+      id,
+      level: state.owned[id].level || 1,
+      awake: state.owned[id].awake || 0,
+    }));
+}
+
+let teamMetaTimer = null;
 export function saveState(state, skipCloud = false) {
   try {
     localStorage.setItem(SAVE_KEY, JSON.stringify(state));
-    if (!skipCloud) scheduleCloudSave(state);
+    if (!skipCloud) {
+      scheduleCloudSave(state);
+      clearTimeout(teamMetaTimer);
+      teamMetaTimer = setTimeout(() => {
+        if (state.sessionToken) {
+          updateCloudTeamMeta(state.sessionToken, getTeamPower(state), buildTeamSnapshot(state));
+        }
+      }, 3200);
+    }
   } catch (e) {
     console.warn('Could not save state:', e);
   }

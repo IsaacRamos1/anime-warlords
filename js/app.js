@@ -14,7 +14,7 @@ import {
   getAchievementState, countClaimableAchievements, claimAchievement,
   getPrestigeDamageMult, getPrestigeResetCost, getScaledStage, performPrestigeReset,
   getUnderworldBossState, completeUnderworldVictory
-} from './game.js?v=71';
+} from './game.js?v=72';
 import { sfx } from './sfx.js?v=33';
 import { ICONS, elIcon } from './icons.js?v=71';
 import { loadAssetBundle, hydrateGameAssets, resolveAsset } from './assets.js?v=33';
@@ -981,7 +981,7 @@ function renderCollection() {
     }).join('');
 
   const totalDupes = Object.values(state.owned || {}).reduce((s, e) => s + Math.max(0, (e.count || 1) - 1), 0);
-  const canCombineAny = [1, 2, 3, 4, 5].some(r => getCombinableCountByRarity(state, r) >= COMBINE_REQUIRED);
+  const canCombineAny = [1, 2, 3, 4].some(r => getCombinableCountByRarity(state, r) >= COMBINE_REQUIRED);
   const teamPower = getTeamPower(state);
 
   const teamSlotsHtml = [0, 1, 2, 3].map(slotIdx => {
@@ -1182,6 +1182,7 @@ let combineRarity = 1;
 let combineSlots = []; // array of up to 5 charIds selected by the player
 
 function openCombineModal(lastResult = null) {
+  if (combineRarity < 1 || combineRarity > 4) combineRarity = 1;
   const srcInfo = RARITIES[combineRarity];
   const dstInfo = RARITIES[combineRarity + 1];
 
@@ -1189,8 +1190,8 @@ function openCombineModal(lastResult = null) {
   const usedMap = {};
   for (const cid of combineSlots) usedMap[cid] = (usedMap[cid] || 0) + 1;
 
-  // Rarity selector tabs (1★ -> 2★ up to 5★ -> 6★)
-  const rarTabsHtml = [1, 2, 3, 4, 5].map(r => {
+  // Rarity selector tabs (1★ -> 2★ up to 4★ -> 5★; 6★ is exclusive to Summon)
+  const rarTabsHtml = [1, 2, 3, 4].map(r => {
     const availCount = getCombinableCountByRarity(state, r);
     const active = combineRarity === r;
     const ready = availCount >= COMBINE_REQUIRED;

@@ -382,7 +382,7 @@ export function getCombinableCountByRarity(state, rarity) {
 
 export function combineSelectedCards(state, sourceRarity, selectedIds) {
   const r = Number(sourceRarity);
-  if (r < 1 || r >= 6) return { ok: false, reason: 'Raridade inválida para combinar.' };
+  if (r < 1 || r >= 5) return { ok: false, reason: 'Raridade inválida para combinar (máximo: 4★ para 5★).' };
   if (!Array.isArray(selectedIds) || selectedIds.length !== COMBINE_REQUIRED) {
     return { ok: false, reason: `Selecione exatamente ${COMBINE_REQUIRED} cartas ${r}★.` };
   }

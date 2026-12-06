@@ -296,6 +296,7 @@ alter table public.aw_saves add column if not exists arena_tickets_used integer 
 alter table public.aw_saves add column if not exists arena_tickets_date date;
 alter table public.aw_saves add column if not exists arena_extra_bought integer not null default 0;
 alter table public.aw_saves add column if not exists arena_extra_date date;
+alter table public.aw_saves add column if not exists pvp_opt_out boolean not null default false;
 
 create index if not exists idx_aw_saves_pvp_rank on public.aw_saves (pvp_mmr desc, team_power desc) where name_confirmed = true and flagged = false;
 
@@ -521,6 +522,7 @@ begin
     from aw_saves
     where name_confirmed = true
       and flagged = false
+      and pvp_opt_out = false
       and session_token <> p_token
       and jsonb_typeof(team_snapshot) = 'array'
       and jsonb_array_length(team_snapshot) > 0
@@ -553,7 +555,8 @@ begin
       'rank', v_my_rank,
       'tickets_left', v_tickets_left,
       'extra_bought', v_extra,
-      'extra_max', 2
+      'extra_max', 2,
+      'pvp_opt_out', coalesce(v_me.pvp_opt_out, false)
     ),
     'top20', v_top20,
     'opponents', v_opponents,
@@ -604,6 +607,10 @@ begin
     return jsonb_build_object('ok', true, 'tickets_left', v_left, 'extra_bought', v_extra);
   end if;
 
+  if not p_buy_extra and v_me.pvp_opt_out then
+    return jsonb_build_object('ok', false, 'error', 'Desative o modo Recusar Duelos para desafiar outros jogadores.');
+  end if;
+
   v_left := greatest(0, 6 + v_extra - v_used);
   if v_left <= 0 then
     return jsonb_build_object('ok', false, 'error', 'Sem ingressos de Arena hoje.');
@@ -644,6 +651,9 @@ begin
   select * into v_me from aw_saves where session_token = p_token;
   if not found or not v_me.name_confirmed then
     return jsonb_build_object('ok', false, 'error', 'Conta nao registrada na Arena.');
+  end if;
+  if v_me.pvp_opt_out then
+    return jsonb_build_object('ok', false, 'error', 'Modo Recusar Duelos ativo.');
   end if;
 
   v_diff := coalesce(p_opponent_mmr, 1000) - v_me.pvp_mmr;
@@ -710,9 +720,40 @@ begin
 end;
 $$;
 
+-- Alterna modo Recusar Duelos (Modo Pacifico): impede receber e iniciar duelos
+create or replace function public.aw_set_pvp_opt_out(
+  p_token text,
+  p_opt_out boolean
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_flag boolean := coalesce(p_opt_out, false);
+begin
+  if p_token is null or p_token !~ '^[a-fA-F0-9]{32}$' then
+    return jsonb_build_object('ok', false, 'error', 'Token invalido.');
+  end if;
+
+  update aw_saves
+     set pvp_opt_out = v_flag,
+         updated_at = now()
+   where session_token = p_token;
+
+  if not found then
+    return jsonb_build_object('ok', false, 'error', 'Conta nao encontrada na nuvem.');
+  end if;
+
+  return jsonb_build_object('ok', true, 'pvp_opt_out', v_flag);
+end;
+$$;
+
 grant execute on function public.aw_update_team_meta(text, integer, jsonb) to anon, authenticated;
 grant execute on function public.aw_set_player_name(text, text) to anon, authenticated;
 grant execute on function public.aw_get_arena_hub(text) to anon, authenticated;
 grant execute on function public.aw_arena_ticket_action(text, boolean) to anon, authenticated;
 grant execute on function public.aw_report_pvp_result(text, integer, boolean) to anon, authenticated;
 grant execute on function public.aw_claim_season_reward(text, bigint) to anon, authenticated;
+grant execute on function public.aw_set_pvp_opt_out(text, boolean) to anon, authenticated;

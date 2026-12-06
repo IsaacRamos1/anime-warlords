@@ -169,3 +169,50 @@ export async function rotateCloudCode(state, newCode) {
   });
   return res;
 }
+
+
+// ==========================================
+// ARENA PVP 4v4 & RANKING GLOBAL RPCs
+// ==========================================
+export async function updateCloudTeamMeta(token, teamPower, teamSnapshot) {
+  return callRpc('aw_update_team_meta', {
+    p_token: token,
+    p_team_power: Math.floor(teamPower || 0),
+    p_team_snapshot: Array.isArray(teamSnapshot) ? teamSnapshot : [],
+  });
+}
+
+export async function setCloudPlayerName(token, name) {
+  return callRpc('aw_set_player_name', {
+    p_token: token,
+    p_name: name,
+  });
+}
+
+export async function fetchArenaHub(token) {
+  return callRpc('aw_get_arena_hub', {
+    p_token: token,
+  });
+}
+
+export async function arenaTicketAction(token, buyExtra = false) {
+  return callRpc('aw_arena_ticket_action', {
+    p_token: token,
+    p_buy_extra: Boolean(buyExtra),
+  });
+}
+
+export async function reportPvpResult(token, opponentMmr, won) {
+  return callRpc('aw_report_pvp_result', {
+    p_token: token,
+    p_opponent_mmr: Math.floor(opponentMmr || 1000),
+    p_won: Boolean(won),
+  });
+}
+
+export async function claimSeasonReward(token, rewardId) {
+  return callRpc('aw_claim_season_reward', {
+    p_token: token,
+    p_reward_id: Number(rewardId),
+  });
+}

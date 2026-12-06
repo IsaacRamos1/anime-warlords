@@ -4,7 +4,7 @@
 
 import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=70';
 import {
-  loadState, saveState, resetSave, sanitizeLoadedState, xpForNextLevel, tickEnergy,
+  loadState, saveState, resetSave, sanitizeLoadedState, sanitizePlayerName, buildTeamSnapshot, xpForNextLevel, tickEnergy,
   getCharStats, getLevelUpCost, getTeamPower, getElementMultiplier,
   performGacha, levelUpChar, awakenChar, awakenAllChars, toggleTeamMember,
   COMBINE_REQUIRED, getCombinableCountByRarity, combineSelectedCards,
@@ -14,14 +14,16 @@ import {
   getAchievementState, countClaimableAchievements, claimAchievement,
   getPrestigeDamageMult, getPrestigeResetCost, getScaledStage, performPrestigeReset,
   getUnderworldBossState, completeUnderworldVictory
-} from './game.js?v=66';
+} from './game.js?v=71';
 import { sfx } from './sfx.js?v=33';
-import { ICONS, elIcon } from './icons.js?v=51';
+import { ICONS, elIcon } from './icons.js?v=71';
 import { loadAssetBundle, hydrateGameAssets, resolveAsset } from './assets.js?v=33';
 import {
   isCloudConfigured, cloudStatus, pushCloudSave, loadCloudByCode,
-  syncCloudByToken, rotateCloudCode, generateTransferCode
-} from './cloud.js?v=52';
+  syncCloudByToken, rotateCloudCode, generateTransferCode,
+  updateCloudTeamMeta, setCloudPlayerName, fetchArenaHub,
+  arenaTicketAction, reportPvpResult, claimSeasonReward
+} from './cloud.js?v=71';
 import { initAmbientVfx, setVfxTheme } from './vfx.js?v=54';
 
 let state = loadState();
@@ -2857,12 +2859,751 @@ function renderAccount() {
 }
 
 // ==========================================
+// 7. UPDATE POP-UP, ARENA PVP 4v4 & RANKING TOP 20
+// ==========================================
+const UPDATE_VERSION = 'v1.4.0';
+const ARENA_EXTRA_COSTS = [5000, 15000];
+let arenaSubTab = 'duels'; // 'duels' | 'ranking'
+let arenaHubCache = null;
+
+function formatCountdown(endsAtIso, serverNowIso) {
+  const endMs = new Date(endsAtIso).getTime();
+  const nowMs = serverNowIso ? new Date(serverNowIso).getTime() : Date.now();
+  const diff = Math.max(0, endMs - nowMs);
+  const d = Math.floor(diff / 86400000);
+  const h = Math.floor((diff % 86400000) / 3600000);
+  const m = Math.floor((diff % 3600000) / 60000);
+  return `${d}d ${h}h ${m}min`;
+}
+
+async function registerPlayerNameFlow(rawName) {
+  const clean = sanitizePlayerName(rawName);
+  if (clean.length < 3 || clean.toLowerCase() === 'comandante') {
+    return { ok: false, error: 'Escolha um nome proprio entre 3 e 16 caracteres.' };
+  }
+  if (!isCloudConfigured()) {
+    return { ok: false, error: 'Conexao com a nuvem nao configurada.' };
+  }
+  // Ensure account row & team snapshot exist in Supabase before setting name
+  const pushRes = await pushCloudSave(state);
+  if (!pushRes.ok && !pushRes.throttled) {
+    return { ok: false, error: pushRes.error || 'Falha ao salvar conta na nuvem.' };
+  }
+  await updateCloudTeamMeta(state.sessionToken, getTeamPower(state), buildTeamSnapshot(state));
+  const res = await setCloudPlayerName(state.sessionToken, clean);
+  if (!res.ok) return res;
+
+  state.playerName = res.player_name;
+  state.nameConfirmed = true;
+  saveState(state, true);
+  arenaHubCache = null;
+  return { ok: true, playerName: res.player_name };
+}
+
+function showUpdatePopupIfNeeded() {
+  if (state.lastSeenUpdate === UPDATE_VERSION) return;
+  const needsName = !state.nameConfirmed;
+
+  openModal(`
+    <div class="modal-box">
+      <button class="modal-close" id="close-upd-popup">✕</button>
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
+        <span style="color:#fde047;">${ICONS.arena}</span>
+        <div>
+          <div style="font-size:10px;font-weight:900;color:#38bdf8;letter-spacing:0.8px;">ATUALIZACAO ${UPDATE_VERSION}</div>
+          <h3 style="color:#fde047;font-size:17px;margin:0;">Arena PvP 4v4 e Ranking Global</h3>
+        </div>
+      </div>
+
+      <div style="background:#0f172a;border:1px solid #334155;border-radius:12px;padding:11px;font-size:12px;color:#cbd5e1;line-height:1.55;margin-bottom:12px;">
+        <div style="margin-bottom:6px;"><strong style="color:#fff;">Arena PvP 4v4:</strong> enfrente as equipes reais de outros jogadores com sistema de MMR (+18 a +32 na vitoria, -12 a -24 na derrota).</div>
+        <div style="margin-bottom:6px;"><strong style="color:#fff;">Temporadas de 5 dias:</strong> o Top 3 do Ranking Global recebe premios em Diamantes (1o: 1.500, 2o: 800, 3o: 500).</div>
+        <div style="margin-bottom:6px;"><strong style="color:#fff;">Ingressos de Arena:</strong> 6 entradas diarias gratuitas renovadas pelo servidor, mais 2 extras por Ouro.</div>
+        <div><strong style="color:#fff;">Altar de Combinacao:</strong> una quaisquer 5 cartas da mesma raridade para forjar 1 carta superior.</div>
+      </div>
+
+      ${needsName ? `
+        <div style="background:linear-gradient(135deg,rgba(56,189,248,0.16),rgba(15,23,42,0.95));border:1.5px solid rgba(56,189,248,0.5);border-radius:12px;padding:11px;margin-bottom:10px;">
+          <div style="font-size:12px;font-weight:900;color:#7dd3fc;margin-bottom:4px;">Defina seu nome para liberar a Arena PvP</div>
+          <div style="font-size:11px;color:#cbd5e1;margin-bottom:8px;">Seu nome sera exibido no Ranking Global Top 20 e nos duelos 4v4.</div>
+          <div style="display:flex;gap:8px;">
+            <input id="upd-player-name" type="text" maxlength="16" placeholder="Ex: KiritoBR" autocomplete="off"
+              style="flex:1;background:#020617;border:1px solid #475569;border-radius:10px;color:#fff;padding:9px 10px;font-size:13px;font-weight:700;" />
+            <button class="btn btn-gold btn-sm" id="btn-upd-save-name">Salvar Nome</button>
+          </div>
+        </div>
+      ` : ''}
+
+      <button class="btn btn-primary" id="btn-upd-ok" style="width:100%;">Continuar para o jogo</button>
+    </div>
+  `);
+
+  const dismiss = () => {
+    state.lastSeenUpdate = UPDATE_VERSION;
+    saveState(state, true);
+    closeModal();
+  };
+
+  document.getElementById('close-upd-popup').onclick = dismiss;
+  document.getElementById('btn-upd-ok').onclick = dismiss;
+
+  document.getElementById('btn-upd-save-name')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btn-upd-save-name');
+    const inp = document.getElementById('upd-player-name');
+    btn.disabled = true;
+    const res = await registerPlayerNameFlow(inp.value);
+    btn.disabled = false;
+    if (!res.ok) {
+      showToast(res.error || 'Nao foi possivel salvar o nome.', 'error');
+      return;
+    }
+    state.lastSeenUpdate = UPDATE_VERSION;
+    saveState(state, true);
+    sfx.victory();
+    closeModal();
+    showToast(`Nome definido: ${res.playerName}. Arena PvP liberada!`);
+    renderScreen();
+  });
+}
+
+async function renderArena(forceReload = false) {
+  if (!isCloudConfigured()) {
+    screenEl.innerHTML = `
+      <div class="screen-pad">
+        <div class="section-title"><h2>${ICONS.arena} Arena PvP</h2></div>
+        <div style="padding:20px;border-radius:14px;background:#0f172a;border:1px solid #334155;text-align:center;color:#94a3b8;font-size:12px;">
+          Conecte o Supabase em js/cloud.js para ativar a Arena PvP e o Ranking Global.
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (!state.nameConfirmed) {
+    screenEl.innerHTML = `
+      <div class="screen-pad">
+        <div class="section-title"><h2>${ICONS.arena} Arena PvP e Ranking</h2></div>
+        <div style="background:linear-gradient(135deg,rgba(56,189,248,0.16),rgba(15,23,42,0.96));border:1.5px solid rgba(56,189,248,0.5);border-radius:16px;padding:16px;">
+          <div style="font-size:15px;font-weight:900;color:#fde047;margin-bottom:6px;">Escolha seu Nome de Jogador</div>
+          <p style="font-size:12px;color:#cbd5e1;line-height:1.5;margin-bottom:12px;">
+            Para entrar nos duelos 4v4 e disputar o Ranking Global Top 20 com premios de temporada, registre um nome unico para sua conta.
+          </p>
+          <div style="display:flex;gap:8px;margin-bottom:10px;">
+            <input id="arena-name-input" type="text" maxlength="16" placeholder="Digite seu apelido (3 a 16 letras)" autocomplete="off"
+              style="flex:1;background:#020617;border:1px solid #475569;border-radius:10px;color:#fff;padding:10px;font-size:13px;font-weight:700;" />
+            <button class="btn btn-gold" id="btn-arena-set-name">Liberar PvP</button>
+          </div>
+          <div style="font-size:11px;color:#94a3b8;">Temporadas de 5 dias com premios em Diamantes para o Top 1 (1.500), Top 2 (800) e Top 3 (500).</div>
+        </div>
+      </div>
+    `;
+    document.getElementById('btn-arena-set-name').onclick = async () => {
+      const btn = document.getElementById('btn-arena-set-name');
+      const val = document.getElementById('arena-name-input').value;
+      btn.disabled = true;
+      const res = await registerPlayerNameFlow(val);
+      btn.disabled = false;
+      if (!res.ok) {
+        showToast(res.error || 'Nome invalido.', 'error');
+        return;
+      }
+      sfx.victory();
+      showToast(`Bem-vindo a Arena, ${res.playerName}!`);
+      renderArena(true);
+    };
+    return;
+  }
+
+  if (!arenaHubCache || forceReload) {
+    screenEl.innerHTML = `
+      <div class="screen-pad">
+        <div class="section-title"><h2>${ICONS.arena} Arena PvP 4v4</h2></div>
+        <div style="padding:28px;text-align:center;color:#94a3b8;font-size:12px;">Carregando Temporada e Ranking Global...</div>
+      </div>
+    `;
+    // Keep player's team snapshot fresh in Supabase before loading Arena
+    await updateCloudTeamMeta(state.sessionToken, getTeamPower(state), buildTeamSnapshot(state));
+    const hub = await fetchArenaHub(state.sessionToken);
+    if (!hub.ok) {
+      screenEl.innerHTML = `
+        <div class="screen-pad">
+          <div class="section-title"><h2>${ICONS.arena} Arena PvP 4v4</h2></div>
+          <div style="padding:18px;border-radius:12px;background:#0f172a;border:1px solid #fb7185;color:#fda4af;font-size:12px;text-align:center;">
+            ${escHtml(hub.error || 'Erro ao conectar com a Arena. Execute o novo supabase_setup.sql no Supabase.')}
+            <div style="margin-top:10px;"><button class="btn btn-ghost btn-sm" id="btn-arena-retry">Tentar novamente</button></div>
+          </div>
+        </div>
+      `;
+      document.getElementById('btn-arena-retry').onclick = () => renderArena(true);
+      return;
+    }
+    arenaHubCache = hub;
+  }
+
+  const hub = arenaHubCache;
+  const me = hub.me;
+  const season = hub.season;
+  const extraIdx = me.extra_bought || 0;
+  const canBuyExtra = extraIdx < (me.extra_max || 2);
+  const nextExtraCost = canBuyExtra ? ARENA_EXTRA_COSTS[extraIdx] : null;
+  const countdown = formatCountdown(season.ends_at, season.server_now);
+
+  const rewardsHtml = (hub.rewards || []).map(r => `
+    <div style="background:linear-gradient(135deg,rgba(250,204,21,0.22),rgba(15,23,42,0.96));border:1.5px solid #facc15;border-radius:14px;padding:11px 12px;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:10px;">
+      <div>
+        <div style="font-size:12px;font-weight:900;color:#fde047;">Premio da Temporada #${r.season_number}: ${r.rank_pos}o Lugar</div>
+        <div style="font-size:12px;color:#fff;margin-top:2px;">Recompensa: <strong style="color:#38bdf8;">+${fmt(r.gems_reward)}</strong> ${ICONS.gem}</div>
+      </div>
+      <button class="btn btn-gold btn-sm" data-claim-season="${r.id}">Resgatar</button>
+    </div>
+  `).join('');
+
+  let bodyHtml = '';
+  if (arenaSubTab === 'duels') {
+    const opps = hub.opponents || [];
+    if (opps.length === 0) {
+      bodyHtml = `
+        <div style="padding:24px 14px;border-radius:14px;background:#0f172a;border:1px dashed #334155;text-align:center;color:#94a3b8;font-size:12px;line-height:1.55;">
+          Nenhum outro jogador registrado na Arena ainda.<br/>
+          Convide seus amigos para definirem seus nomes e entrarem na disputa do Top 20!
+        </div>
+      `;
+    } else {
+      bodyHtml = opps.map((opp, idx) => {
+        const diff = (opp.mmr || 1000) - (me.mmr || 1000);
+        const estWin = Math.max(18, Math.min(32, Math.round(25 + diff / 35)));
+        const estLoss = Math.max(12, Math.min(24, Math.round(18 - diff / 40)));
+        const teamThumbs = (opp.team_snapshot || []).slice(0, 4).map(m => {
+          const c = CHAR_MAP[m.id];
+          if (!c) return '';
+          return `
+            <div class="col-card rarity-${c.rarity}" style="width:44px;height:44px;border-radius:9px;">
+              <div class="img-clip"><img class="face-focus" src="${c.img}" alt="${c.name}" style="${faceStyle(c, 1.35)}" /></div>
+            </div>
+          `;
+        }).join('');
+        return `
+          <div style="background:#0f172a;border:1.5px solid #334155;border-radius:14px;padding:11px 12px;margin-bottom:9px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+              <div>
+                <div style="font-size:14px;font-weight:900;color:#fff;">${escHtml(opp.player_name)}</div>
+                <div style="font-size:11px;color:#94a3b8;">MMR <strong style="color:#fde047;">${fmt(opp.mmr)}</strong> • Poder <strong style="color:#fb923c;">${fmt(opp.team_power)}</strong></div>
+              </div>
+              <button class="btn btn-danger btn-sm" data-pvp-idx="${idx}" ${me.tickets_left > 0 ? '' : 'disabled'}>
+                Desafiar
+              </button>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <div style="display:flex;gap:5px;">${teamThumbs}</div>
+              <div style="font-size:10px;text-align:right;line-height:1.4;">
+                <div style="color:#4ade80;font-weight:800;">Vitoria: +${estWin} MMR</div>
+                <div style="color:#fb7185;font-weight:800;">Derrota: -${estLoss} MMR</div>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+    bodyHtml += `
+      <button class="btn btn-ghost btn-sm" id="btn-arena-refresh" style="width:100%;margin-top:4px;">Atualizar Oponentes</button>
+    `;
+  } else {
+    const rows = hub.top20 || [];
+    bodyHtml = rows.length === 0
+      ? `<div style="padding:20px;text-align:center;color:#94a3b8;font-size:12px;">Nenhum jogador no ranking ainda.</div>`
+      : rows.map(row => {
+        const rankColor = row.rank === 1 ? '#fde047' : row.rank === 2 ? '#e2e8f0' : row.rank === 3 ? '#fb923c' : '#94a3b8';
+        return `
+          <div style="display:grid;grid-template-columns:34px 1fr auto;align-items:center;gap:8px;padding:9px 10px;border-radius:11px;background:${row.is_me ? 'rgba(56,189,248,0.14)' : '#0f172a'};border:1px solid ${row.is_me ? '#38bdf8' : '#1e293b'};margin-bottom:6px;">
+            <div style="font-size:14px;font-weight:900;color:${rankColor};text-align:center;">#${row.rank}</div>
+            <div style="min-width:0;">
+              <div style="font-size:13px;font-weight:900;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                ${escHtml(row.player_name)} ${row.is_me ? '<span style="font-size:10px;color:#38bdf8;">(Voce)</span>' : ''}
+              </div>
+              <div style="font-size:10px;color:#94a3b8;">
+                Poder ${fmt(row.team_power)} • Malakor Nv.${row.underworld_level} • ${row.wins}V/${row.losses}D
+              </div>
+            </div>
+            <div style="text-align:right;">
+              <div style="font-size:13px;font-weight:900;color:#fde047;">${fmt(row.mmr)}</div>
+              <div style="font-size:9px;color:#94a3b8;">MMR</div>
+            </div>
+          </div>
+        `;
+      }).join('');
+  }
+
+  screenEl.innerHTML = `
+    <div class="screen-pad">
+      <div class="section-title">
+        <h2>${ICONS.arena} Arena PvP 4v4</h2>
+        <span style="font-size:11px;color:#7dd3fc;font-weight:800;">${escHtml(me.player_name)}</span>
+      </div>
+
+      ${rewardsHtml}
+
+      <!-- SEASON & TICKETS CARD -->
+      <div style="background:linear-gradient(135deg,rgba(147,51,234,0.22),rgba(15,23,42,0.95));border:1.5px solid rgba(192,132,252,0.45);border-radius:16px;padding:12px;margin-bottom:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <div>
+            <div style="font-size:13px;font-weight:900;color:#fde047;">Temporada #${season.number}</div>
+            <div style="font-size:10px;color:#cbd5e1;">Termina em: <strong>${countdown}</strong></div>
+          </div>
+          <div style="text-align:right;">
+            <div style="font-size:14px;font-weight:900;color:#fff;">${fmt(me.mmr)} MMR</div>
+            <div style="font-size:10px;color:#94a3b8;">${me.rank ? `Rank #${me.rank}` : 'Sem Rank'} • ${me.wins}V / ${me.losses}D</div>
+          </div>
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;background:#020617;border:1px solid #334155;border-radius:10px;padding:7px 10px;margin-bottom:8px;font-size:11px;">
+          <span style="color:#fde047;font-weight:800;">1o: 1.500 ${ICONS.gem}</span>
+          <span style="color:#e2e8f0;font-weight:800;">2o: 800 ${ICONS.gem}</span>
+          <span style="color:#fb923c;font-weight:800;">3o: 500 ${ICONS.gem}</span>
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <div style="font-size:12px;color:#e2e8f0;">
+            Ingressos hoje: <strong style="color:${me.tickets_left > 0 ? '#4ade80' : '#fb7185'};">${me.tickets_left}</strong>
+            <span style="font-size:10px;color:#94a3b8;">(6 diarios)</span>
+          </div>
+          ${canBuyExtra
+            ? `<button class="btn btn-gold btn-sm" id="btn-buy-arena-ticket">+1 Ingresso (${fmt(nextExtraCost)}G)</button>`
+            : `<span style="font-size:10px;color:#94a3b8;">Extras de hoje esgotados (2/2)</span>`
+          }
+        </div>
+      </div>
+
+      <!-- SUB-TABS -->
+      <div class="banner-tabs" style="margin-bottom:10px;">
+        <button class="banner-tab ${arenaSubTab === 'duels' ? 'active' : ''}" data-atab="duels">${ICONS.swords} Duelos 4v4</button>
+        <button class="banner-tab ${arenaSubTab === 'ranking' ? 'active' : ''}" data-atab="ranking">${ICONS.trophySm} Ranking Top 20</button>
+      </div>
+
+      ${bodyHtml}
+    </div>
+  `;
+
+  screenEl.querySelectorAll('[data-atab]').forEach(btn => {
+    btn.onclick = () => {
+      arenaSubTab = btn.dataset.atab;
+      sfx.click();
+      renderArena(false);
+    };
+  });
+
+  document.getElementById('btn-arena-refresh')?.addEventListener('click', () => {
+    sfx.click();
+    renderArena(true);
+  });
+
+  document.getElementById('btn-buy-arena-ticket')?.addEventListener('click', async () => {
+    if (state.gold < nextExtraCost) {
+      showToast(`Ouro insuficiente! Precisa de ${fmt(nextExtraCost)}G.`, 'error');
+      return;
+    }
+    const res = await arenaTicketAction(state.sessionToken, true);
+    if (!res.ok) {
+      showToast(res.error || 'Nao foi possivel comprar ingresso.', 'error');
+      return;
+    }
+    state.gold -= nextExtraCost;
+    saveState(state);
+    sfx.upgrade();
+    updateHUD();
+    showToast(`+1 Ingresso de Arena comprado!`);
+    renderArena(true);
+  });
+
+  screenEl.querySelectorAll('[data-claim-season]').forEach(btn => {
+    btn.onclick = async () => {
+      const id = Number(btn.dataset.claimSeason);
+      const res = await claimSeasonReward(state.sessionToken, id);
+      if (!res.ok) {
+        showToast(res.error || 'Erro ao resgatar premio.', 'error');
+        return;
+      }
+      state.gems += res.gems_reward;
+      saveState(state);
+      sfx.victory();
+      updateHUD();
+      showToast(`Premio de ${res.rank_pos}o lugar resgatado: +${fmt(res.gems_reward)} Diamantes!`);
+      renderArena(true);
+    };
+  });
+
+  screenEl.querySelectorAll('[data-pvp-idx]').forEach(btn => {
+    btn.onclick = async () => {
+      const opp = (hub.opponents || [])[Number(btn.dataset.pvpIdx)];
+      if (!opp) return;
+      btn.disabled = true;
+      const tRes = await arenaTicketAction(state.sessionToken, false);
+      if (!tRes.ok) {
+        btn.disabled = false;
+        showToast(tRes.error || 'Sem ingressos de Arena.', 'error');
+        renderArena(true);
+        return;
+      }
+      arenaHubCache = null;
+      startPvpBattle(opp);
+    };
+  });
+}
+
+function startPvpBattle(opponent) {
+  sfx.click();
+  sfx.setBgmMode('battle');
+
+  const buildUnit = (id, level, awake, prestigeResets) => {
+    const base = CHAR_MAP[id];
+    if (!base) return null;
+    const stats = getCharStats(id, { level: level || 1, awake: awake || 0 });
+    return {
+      id,
+      name: base.name,
+      element: base.element,
+      skill: base.skill,
+      skillMult: base.skillMult ?? 1.4,
+      skillEffects: Array.isArray(base.skillEffects) ? base.skillEffects : [],
+      img: base.img,
+      rarity: base.rarity,
+      atk: stats.atk,
+      def: stats.def,
+      maxHp: stats.hp,
+      hp: stats.hp,
+      prestigeMult: 1 + (prestigeResets || 0) * 0.25,
+      shield: 0,
+      atkBuffPct: 0,
+      atkBuffTurns: 0,
+      defBreakPct: 0,
+      defBreakTurns: 0,
+      dotDmg: 0,
+      dotTurns: 0,
+      turns: 0,
+    };
+  };
+
+  const allies = state.team
+    .map(id => buildUnit(id, state.owned[id]?.level, state.owned[id]?.awake, state.prestigeResets))
+    .filter(Boolean);
+
+  const enemies = (opponent.team_snapshot || [])
+    .map(m => buildUnit(m.id, m.level, m.awake, opponent.prestige_resets))
+    .filter(Boolean);
+
+  if (allies.length === 0 || enemies.length === 0) {
+    showToast('Equipe invalida para combate PvP.', 'error');
+    renderArena(true);
+    return;
+  }
+
+  battleActive = true;
+
+  const renderRow = (list, prefix) => list.map((u, i) => `
+    <div class="ally-fighter ${u.hp <= 0 ? 'ko' : ''}" id="${prefix}-${i}" style="position:relative;">
+      <div class="rarity-${u.rarity}" style="border-radius:11px;padding:2px;">
+        <div class="img-clip square"><img class="face-focus" src="${u.img}" alt="${u.name}" style="${faceStyle(CHAR_MAP[u.id], 1.42)}" /></div>
+      </div>
+      <div style="font-size:10px;font-weight:800;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+        ${elIcon(u.element)} ${u.name}
+      </div>
+      <div class="hp-bar-wrap" style="height:9px;margin-top:3px;position:relative;">
+        <div class="hp-bar-fill ${prefix === 'pvp-a' ? 'ally' : ''}" style="width:100%;"></div>
+        <div class="hp-shield-bar" style="width:0%;"></div>
+      </div>
+    </div>
+  `).join('');
+
+  openModal(`
+    <div class="arena-box" id="arena-box" style="position:relative;overflow:hidden;">
+      <div class="arena-top-bar">
+        <span style="font-size:12px;font-weight:800;color:#fde047;">ARENA 4v4 • vs ${escHtml(opponent.player_name)}</span>
+        <div style="display:flex;gap:6px;">
+          <button class="btn btn-ghost btn-sm" id="btn-pvp-speed">${battleSpeed}x</button>
+          <button class="btn btn-danger btn-sm" id="btn-pvp-flee">Sair</button>
+        </div>
+      </div>
+
+      <div style="font-size:10px;font-weight:800;color:#fb7185;margin-bottom:4px;text-align:center;">
+        Equipe de ${escHtml(opponent.player_name)} (${fmt(opponent.mmr)} MMR)
+      </div>
+      <div class="arena-allies" style="margin-bottom:10px;">${renderRow(enemies, 'pvp-e')}</div>
+
+      <div class="battle-log" id="battle-log">Duelo 4v4 iniciado!</div>
+
+      <div style="font-size:10px;font-weight:800;color:#4ade80;margin:8px 0 4px;text-align:center;">
+        Sua Equipe (${escHtml(state.playerName)})
+      </div>
+      <div class="arena-allies">${renderRow(allies, 'pvp-a')}</div>
+    </div>
+  `, false);
+
+  document.getElementById('btn-pvp-speed').onclick = () => {
+    battleSpeed = battleSpeed === 1 ? 2 : 1;
+    document.getElementById('btn-pvp-speed').textContent = `${battleSpeed}x`;
+  };
+  document.getElementById('btn-pvp-flee').onclick = async () => {
+    battleActive = false;
+    sfx.setBgmMode('lobby');
+    await reportPvpResult(state.sessionToken, opponent.mmr, false);
+    closeModal();
+    renderArena(true);
+  };
+
+  const syncBar = (u, prefix, idx, flashHeal = false) => {
+    const el = document.getElementById(`${prefix}-${idx}`);
+    if (!el) return;
+    const fill = el.querySelector('.hp-bar-fill');
+    const sh = el.querySelector('.hp-shield-bar');
+    if (fill) fill.style.width = `${Math.max(0, Math.round((u.hp / u.maxHp) * 100))}%`;
+    if (sh) sh.style.width = `${Math.min(100, Math.round((u.shield / u.maxHp) * 100))}%`;
+    if (u.hp <= 0) el.classList.add('ko');
+    else el.classList.remove('ko');
+    if (flashHeal) {
+      el.classList.remove('healed');
+      void el.offsetWidth;
+      el.classList.add('healed');
+    }
+  };
+
+  const triggerShake = () => {
+    const box = document.getElementById('arena-box');
+    if (!box) return;
+    box.classList.remove('shake');
+    void box.offsetWidth;
+    box.classList.add('shake');
+    setTimeout(() => box.classList.remove('shake'), 280);
+  };
+
+  const triggerCutIn = (u, color) => {
+    const box = document.getElementById('arena-box');
+    if (!box) return;
+    const c = CHAR_MAP[u.id] || u;
+    const el = document.createElement('div');
+    el.className = 'skill-cutin';
+    el.style.setProperty('--cutin-color', color);
+    el.innerHTML = `
+      <img src="${u.img}" alt="${u.name}" style="--face-pos:${c.facePos || '50% 22%'};" />
+      <div class="skill-cutin-txt">
+        <div style="font-size:10px;font-weight:900;color:#fde047;letter-spacing:1px;">${starsStr(u.rarity)} ${u.name.toUpperCase()}</div>
+        <div style="font-size:15px;font-weight:900;color:#fff;">${u.skill}</div>
+      </div>
+    `;
+    box.appendChild(el);
+    setTimeout(() => el.remove(), 540);
+  };
+
+  let side = 0; // 0 = ally, 1 = enemy
+  let aCursor = 0;
+  let eCursor = 0;
+  let roundLimit = 80;
+
+  async function finishPvp(won) {
+    battleActive = false;
+    sfx.setBgmMode('lobby');
+    if (won) sfx.victory();
+    else sfx.defeat();
+
+    const rep = await reportPvpResult(state.sessionToken, opponent.mmr, won);
+    const delta = rep.ok ? rep.delta : 0;
+    const newMmr = rep.ok ? rep.new_mmr : 1000;
+    const sign = delta >= 0 ? '+' : '';
+
+    openModal(`
+      <div class="modal-box" style="text-align:center;">
+        <div>${won ? ICONS.trophy : ICONS.arena}</div>
+        <h2 style="color:${won ? '#fde047' : '#fb7185'};margin:6px 0;">${won ? 'VITORIA NA ARENA!' : 'DERROTA NA ARENA'}</h2>
+        <p style="font-size:12px;color:#cbd5e1;margin-bottom:12px;">
+          Duelo 4v4 contra <strong>${escHtml(opponent.player_name)}</strong>
+        </p>
+        <div style="background:#0f172a;border-radius:12px;padding:12px;margin-bottom:14px;font-size:14px;line-height:1.8;">
+          <div>MMR: <strong style="color:${delta >= 0 ? '#4ade80' : '#fb7185'};">${sign}${delta} MMR</strong></div>
+          <div style="font-size:13px;color:#fde047;">Total Atual: <strong>${fmt(newMmr)} MMR</strong></div>
+        </div>
+        <button class="btn btn-primary" id="btn-pvp-done" style="width:100%;">Voltar para a Arena</button>
+      </div>
+    `);
+    document.getElementById('btn-pvp-done').onclick = () => {
+      closeModal();
+      renderArena(true);
+    };
+  }
+
+  function stepPvp() {
+    if (!battleActive) return;
+    const aliveA = allies.filter(u => u.hp > 0);
+    const aliveE = enemies.filter(u => u.hp > 0);
+    if (aliveE.length === 0) { finishPvp(true); return; }
+    if (aliveA.length === 0 || roundLimit <= 0) { finishPvp(false); return; }
+    roundLimit -= 1;
+
+    const mySide = side === 0 ? allies : enemies;
+    const oppSide = side === 0 ? enemies : allies;
+    const myPrefix = side === 0 ? 'pvp-a' : 'pvp-e';
+    const oppPrefix = side === 0 ? 'pvp-e' : 'pvp-a';
+    const aliveOpp = side === 0 ? aliveE : aliveA;
+
+    let actor = null;
+    let actorIdx = 0;
+    for (let tries = 0; tries < mySide.length; tries++) {
+      const idx = side === 0 ? (aCursor++ % allies.length) : (eCursor++ % enemies.length);
+      if (mySide[idx].hp > 0) {
+        actor = mySide[idx];
+        actorIdx = idx;
+        break;
+      }
+    }
+    side = side === 0 ? 1 : 0;
+    if (!actor) { setTimeout(stepPvp, 100); return; }
+
+    const target = aliveOpp[Math.floor(Math.random() * aliveOpp.length)];
+    const targetIdx = oppSide.indexOf(target);
+
+    // Tick DoT on actor at start of their turn
+    if (actor.dotTurns > 0) {
+      actor.dotTurns -= 1;
+      actor.hp = Math.max(0, actor.hp - actor.dotDmg);
+      syncBar(actor, myPrefix, actorIdx);
+      if (actor.dotTurns === 0) actor.dotDmg = 0;
+      if (actor.hp <= 0) { setTimeout(stepPvp, battleSpeed === 2 ? 220 : 420); return; }
+    }
+
+    actor.turns += 1;
+    const isSkill = actor.turns % 2 === 1;
+    const activeMult = isSkill ? actor.skillMult : 1.0;
+    const noDmg = isSkill && activeMult <= 0;
+    const effects = isSkill ? actor.skillEffects : [];
+    const elColor = ELEMENTS[actor.element].color;
+    const { mult } = getElementMultiplier(actor.element, target.element);
+
+    const atkBuffMult = 1 + (actor.atkBuffTurns > 0 ? actor.atkBuffPct : 0);
+    if (actor.atkBuffTurns > 0) {
+      actor.atkBuffTurns -= 1;
+      if (actor.atkBuffTurns === 0) actor.atkBuffPct = 0;
+    }
+
+    let extraCrit = 0;
+    let execMult = 1.0;
+    for (const ef of effects) {
+      if (ef.type === 'crit') extraCrit += Number(ef.value || 0);
+      if (ef.type === 'execute' && !noDmg && (target.hp / target.maxHp) <= (ef.threshold || 0.40)) {
+        execMult += Number(ef.value || 0.35);
+      }
+    }
+
+    const defBreakMult = 1 + (target.defBreakTurns > 0 ? target.defBreakPct : 0);
+    const isCrit = !noDmg && Math.random() < (0.16 + extraCrit);
+    const mitigated = Math.max(10, actor.atk * actor.prestigeMult * atkBuffMult - target.def * 0.25);
+    const rawDmg = noDmg
+      ? 0
+      : Math.max(1, Math.round(mitigated * activeMult * mult * execMult * defBreakMult * (isCrit ? 1.5 : 1) * (0.92 + Math.random() * 0.16)));
+
+    let absorbed = 0;
+    if (rawDmg > 0 && target.shield > 0) {
+      absorbed = Math.min(target.shield, rawDmg);
+      target.shield -= absorbed;
+    }
+    const dmg = Math.max(0, rawDmg - absorbed);
+    if (dmg > 0) target.hp = Math.max(0, target.hp - dmg);
+    syncBar(target, oppPrefix, targetIdx);
+
+    if (target.defBreakTurns > 0) {
+      target.defBreakTurns -= 1;
+      if (target.defBreakTurns === 0) target.defBreakPct = 0;
+    }
+
+    const notes = [];
+    if (isSkill) {
+      for (const ef of effects) {
+        const val = Number(ef.value || 0);
+        if (ef.type === 'lifesteal' && dmg > 0) {
+          const h = Math.max(1, Math.round(dmg * val));
+          actor.hp = Math.min(actor.maxHp, actor.hp + h);
+          syncBar(actor, myPrefix, actorIdx, true);
+          notes.push(`+${fmt(h)} HP`);
+        } else if (ef.type === 'shield' && val > 0) {
+          actor.shield = Math.max(actor.shield, Math.round(actor.maxHp * val));
+          syncBar(actor, myPrefix, actorIdx);
+          notes.push('Escudo');
+        } else if (ef.type === 'shield_team' && val > 0) {
+          mySide.forEach((u, i) => {
+            if (u.hp > 0) { u.shield = Math.max(u.shield, Math.round(u.maxHp * val)); syncBar(u, myPrefix, i); }
+          });
+          notes.push('Escudo Grupo');
+        } else if (ef.type === 'atk_buff' && val > 0) {
+          const t = ef.turns || 2;
+          mySide.forEach(u => {
+            if (u.hp > 0) { u.atkBuffPct = Math.max(u.atkBuffPct, val); u.atkBuffTurns = Math.max(u.atkBuffTurns, t); }
+          });
+          notes.push(`+${Math.round(val * 100)}% ATK`);
+        } else if (ef.type === 'def_break' && val > 0 && target.hp > 0) {
+          target.defBreakPct = Math.max(target.defBreakPct, val);
+          target.defBreakTurns = Math.max(target.defBreakTurns, ef.turns || 2);
+          notes.push('Quebra DEF');
+        } else if (ef.type === 'dot' && val > 0 && target.hp > 0) {
+          const tick = Math.max(1, Math.round(actor.atk * actor.prestigeMult * atkBuffMult * val));
+          target.dotDmg = Math.max(target.dotDmg, tick);
+          target.dotTurns = Math.max(target.dotTurns, ef.turns || 2);
+          notes.push('Dano Continuo');
+        } else if (ef.type === 'heal_ally' && val > 0) {
+          const liv = mySide.filter(u => u.hp > 0).sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp));
+          if (liv[0]) {
+            const h = Math.round(liv[0].maxHp * val);
+            liv[0].hp = Math.min(liv[0].maxHp, liv[0].hp + h);
+            syncBar(liv[0], myPrefix, mySide.indexOf(liv[0]), true);
+            notes.push(`Curou ${liv[0].name}`);
+          }
+        } else if (ef.type === 'heal_team' && val > 0) {
+          mySide.forEach((u, i) => {
+            if (u.hp > 0) { u.hp = Math.min(u.maxHp, u.hp + Math.round(u.maxHp * val)); syncBar(u, myPrefix, i, true); }
+          });
+          notes.push('Cura Grupo');
+        } else if (ef.type === 'revive') {
+          const fallen = mySide.find(u => u.hp <= 0);
+          if (fallen) {
+            fallen.hp = Math.max(1, Math.round(fallen.maxHp * (ef.revivePct || 0.35)));
+            syncBar(fallen, myPrefix, mySide.indexOf(fallen), true);
+            notes.push(`Reviveu ${fallen.name}`);
+          }
+          if (val > 0) {
+            mySide.forEach((u, i) => {
+              if (u.hp > 0) { u.hp = Math.min(u.maxHp, u.hp + Math.round(u.maxHp * val)); syncBar(u, myPrefix, i, true); }
+            });
+          }
+        }
+      }
+    }
+
+    const actorEl = document.getElementById(`${myPrefix}-${actorIdx}`);
+    actorEl?.classList.add('attacking');
+    setTimeout(() => actorEl?.classList.remove('attacking'), 200);
+
+    if (isSkill && actor.rarity >= 5) triggerCutIn(actor, elColor);
+    if (!noDmg && (isCrit || (isSkill && actor.rarity >= 5))) triggerShake();
+    sfx.hit(!noDmg && (isSkill || isCrit));
+
+    const logEl = document.getElementById('battle-log');
+    if (logEl) {
+      const fxTxt = notes.length ? ` <span style="color:#7dd3fc;">(${notes.join(', ')})</span>` : '';
+      const sideTag = myPrefix === 'pvp-a' ? '<span style="color:#4ade80;">[SEU]</span>' : '<span style="color:#fb7185;">[RIVAL]</span>';
+      logEl.innerHTML = noDmg
+        ? `${sideTag} <strong>${actor.name}</strong> ativou <strong style="color:${elColor};">${actor.skill}</strong>!${fxTxt}`
+        : `${sideTag} <strong>${actor.name}</strong> ${isSkill ? `usou <strong style="color:${elColor};">${actor.skill}</strong>` : 'atacou'} em <strong>${target.name}</strong>: <strong style="color:${elColor};">${fmt(dmg)}</strong>${isCrit ? ' CRIT!' : ''}${fxTxt}`;
+    }
+
+    setTimeout(stepPvp, battleSpeed === 2 ? 290 : 560);
+  }
+
+  setTimeout(stepPvp, 480);
+}
+
+// ==========================================
 // ROUTER & INIT
 // ==========================================
 function renderScreen() {
   const feat = CHAR_MAP[state.featuredId] || CHARACTERS[0];
   if (currentTab === 'underworld') setVfxTheme('underworld');
   else if (currentTab === 'gacha') setVfxTheme('light');
+  else if (currentTab === 'arena') setVfxTheme('fire');
   else setVfxTheme(feat?.element || 'light');
 
   if (currentTab === 'home') renderHome();
@@ -2870,6 +3611,7 @@ function renderScreen() {
   else if (currentTab === 'collection') renderCollection();
   else if (currentTab === 'battle') renderBattle();
   else if (currentTab === 'underworld') renderUnderworld();
+  else if (currentTab === 'arena') renderArena(true);
   else if (currentTab === 'quests') renderQuests();
   else if (currentTab === 'account') renderAccount();
 }
@@ -2950,6 +3692,7 @@ async function bootApp() {
 
   updateHUD();
   renderScreen();
+  showUpdatePopupIfNeeded();
 }
 
 bootApp();

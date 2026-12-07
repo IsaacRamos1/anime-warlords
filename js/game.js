@@ -94,6 +94,11 @@ export function sanitizeLoadedState(parsed) {
     merged.underworldBoss.kills = Math.max(0, Number(merged.underworldBoss.kills) || 0);
   }
   if (typeof merged.prestigeResets !== 'number' || merged.prestigeResets < 0) merged.prestigeResets = 0;
+  // Auto-unlock next stage/chapter if player already cleared previous cap (e.g. 1-10 -> 2-1)
+  const maxCleared = (merged.clearedStages || []).reduce((m, id) => Math.max(m, Number(id) || 0), 0);
+  if (maxCleared >= (merged.maxUnlockedStage || 1) && maxCleared < STAGES.length) {
+    merged.maxUnlockedStage = maxCleared + 1;
+  }
   return merged;
 }
 
@@ -292,8 +297,7 @@ export function performGacha(state, mode, count) {
         rarity = Math.random() < 0.25 ? 6 : 5;
         state.pity = 0;
       } else {
-        const minR = (count === 10 && i === 9 && !results.some(r => r.char.rarity >= 4)) ? 4 : 1;
-        rarity = pickRarity('gem', minR);
+        rarity = pickRarity('gem', 4);
         if (rarity >= 5) state.pity = 0;
       }
     } else {
@@ -528,9 +532,9 @@ export function completeStageVictory(state, stageId) {
   state.totalVictories = (state.totalVictories || 0) + 1;
   if (isFirstClear) {
     state.clearedStages.push(stageId);
-    if (stageId >= state.maxUnlockedStage && stageId < STAGES.length) {
-      state.maxUnlockedStage = stageId + 1;
-    }
+  }
+  if (stageId >= state.maxUnlockedStage && stageId < STAGES.length) {
+    state.maxUnlockedStage = stageId + 1;
   }
   const leveledUp = grantXp(state, stage.rewardXp);
   saveState(state);
@@ -685,15 +689,27 @@ export function getPrestigeResetCost(state) {
   return 500 + (state.prestigeResets || 0) * 300;
 }
 
+export function getCharCooldown(charOrId) {
+  const c = typeof charOrId === 'string' ? CHAR_MAP[charOrId] : charOrId;
+  return c?.skillCooldown || 2;
+}
+
 export function getScaledStage(stage, state) {
   const resets = state.prestigeResets || 0;
   if (resets <= 0) return stage;
+  const isChap2Plus = (stage.chapter || 1) >= 2;
+  const hpRate = isChap2Plus ? 0.28 : 0.18;
+  const atkRate = isChap2Plus ? 0.24 : 0.14;
+  const powerRate = isChap2Plus ? 0.26 : 0.16;
+  const goldRate = isChap2Plus ? 0.28 : 0.20;
+  const xpRate = isChap2Plus ? 0.22 : 0.15;
   return {
     ...stage,
-    hp: Math.round(stage.hp * (1 + resets * 0.18)),
-    atk: Math.round(stage.atk * (1 + resets * 0.14)),
-    rewardGold: Math.round(stage.rewardGold * (1 + resets * 0.20)),
-    rewardXp: Math.round(stage.rewardXp * (1 + resets * 0.15)),
+    power: Math.round(stage.power * (1 + resets * powerRate)),
+    hp: Math.round(stage.hp * (1 + resets * hpRate)),
+    atk: Math.round(stage.atk * (1 + resets * atkRate)),
+    rewardGold: Math.round(stage.rewardGold * (1 + resets * goldRate)),
+    rewardXp: Math.round(stage.rewardXp * (1 + resets * xpRate)),
   };
 }
 

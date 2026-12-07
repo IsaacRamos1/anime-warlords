@@ -8,6 +8,7 @@ const THEMES = {
   nature:     { colors: ['#4ade80', '#86efac', '#fde047'], dirY:  1, speed: 0.40, size: [2.2, 4.8], count: 24, shape: 'petal' },
   light:      { colors: ['#fde047', '#fef08a', '#ffffff'], dirY: -1, speed: 0.35, size: [1.5, 3.6], count: 28, shape: 'star' },
   dark:       { colors: ['#c084fc', '#f472b6', '#818cf8'], dirY: -1, speed: 0.42, size: [1.8, 4.0], count: 26, shape: 'ember' },
+  emerald:    { colors: ['#10b981', '#34d399', '#fde047', '#6ee7b7'], dirY: -1, speed: 0.50, size: [2.0, 4.6], count: 30, shape: 'petal' },
   underworld: { colors: ['#e11d48', '#fb7185', '#f97316'], dirY: -1, speed: 0.95, size: [1.8, 4.2], count: 34, shape: 'ember' },
 };
 

@@ -2,7 +2,7 @@
 // ANIME WARLORDS — UI & Screen Controller
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=70';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=84';
 import {
   loadState, saveState, resetSave, sanitizeLoadedState, sanitizePlayerName, buildTeamSnapshot, xpForNextLevel, tickEnergy,
   getCharStats, getLevelUpCost, getTeamPower, getElementMultiplier,
@@ -12,9 +12,9 @@ import {
   ENERGY_REFILL_COSTS, getEnergyRefillInfo, refillEnergyWithGold,
   getBuildingUpgradeCost, getPendingBuildingIncome, collectBuildingIncome, upgradeBuilding,
   getAchievementState, countClaimableAchievements, claimAchievement,
-  getPrestigeDamageMult, getPrestigeResetCost, getScaledStage, performPrestigeReset,
+  getPrestigeDamageMult, getPrestigeResetCost, getScaledStage, performPrestigeReset, getCharCooldown,
   getUnderworldBossState, completeUnderworldVictory
-} from './game.js?v=72';
+} from './game.js?v=77';
 import { sfx } from './sfx.js?v=33';
 import { ICONS, elIcon } from './icons.js?v=71';
 import { loadAssetBundle, hydrateGameAssets, resolveAsset } from './assets.js?v=33';
@@ -24,7 +24,7 @@ import {
   updateCloudTeamMeta, setCloudPlayerName, fetchArenaHub,
   arenaTicketAction, reportPvpResult, claimSeasonReward, setPvpOptOut
 } from './cloud.js?v=73';
-import { initAmbientVfx, setVfxTheme } from './vfx.js?v=54';
+import { initAmbientVfx, setVfxTheme } from './vfx.js?v=74';
 
 let state = loadState();
 let currentTab = 'home';
@@ -563,7 +563,7 @@ function renderGacha() {
   const curIcon = ICONS.gem;
   const curBalance = state.gems;
 
-  const showcaseIds = isGem ? ['kael', 'britta', 'dante'] : ['ren', 'kuro', 'ignis'];
+  const showcaseIds = isGem ? ['elena_ascended', 'britta', 'seraphina'] : ['ren', 'kuro', 'ignis'];
   const showcaseHtml = showcaseIds.map(id => {
     const c = CHAR_MAP[id];
     return `
@@ -587,7 +587,7 @@ function renderGacha() {
       <div class="gacha-showcase-info">
         <span class="gacha-showcase-pill">${isGem ? 'DESTAQUE MÍTICO 6★ • VOZ JP' : 'RECRUTAMENTO ÉPICO 4★'}</span>
         <div style="font-size:15px;font-weight:900;color:#fff;text-shadow:0 2px 8px #000;">
-          ${isGem ? 'Kael • Britta • Dante &amp; +3 Míticas' : 'Ren • Kuro • Ignis &amp; Heróis Clássicos'}
+          ${isGem ? 'Elena Ascendida • Britta • Seraphina &amp; +4 Míticos' : 'Ren • Kuro • Ignis &amp; Heróis Clássicos'}
         </div>
       </div>
     </div>
@@ -595,15 +595,17 @@ function renderGacha() {
 
   const pityPct = Math.min(100, Math.round((state.pity / GACHA_COSTS.pityLimit) * 100));
 
-  const ratesHtml = [6, 5, 4, 3, 2, 1].map(r => {
-    const info = RARITIES[r];
-    const rate = isGem ? info.rateGem : info.rateGold;
-    return `
-      <div class="rate-pill" style="border:1px solid ${info.color}55;color:${info.color};">
-        ${r}★ ${info.short}<br/><span style="color:#fff;">${rate}%</span>
-      </div>
-    `;
-  }).join('');
+  const ratesHtml = [6, 5, 4, 3, 2, 1]
+    .filter(r => (isGem ? RARITIES[r].rateGem : RARITIES[r].rateGold) > 0)
+    .map(r => {
+      const info = RARITIES[r];
+      const rate = isGem ? info.rateGem : info.rateGold;
+      return `
+        <div class="rate-pill" style="border:1px solid ${info.color}55;color:${info.color};">
+          ${r}★ ${info.short}<br/><span style="color:#fff;">${rate}%</span>
+        </div>
+      `;
+    }).join('');
 
   screenEl.innerHTML = `
     <div class="screen-pad">
@@ -613,8 +615,8 @@ function renderGacha() {
       </div>
 
       <div class="banner-tabs">
-        <button class="banner-tab ${isGem ? 'active' : ''}" data-mode="gem">${ICONS.gem} Banner Estelar (1★–6★)</button>
-        <button class="banner-tab ${!isGem ? 'active' : ''}" data-mode="gold">${ICONS.gem} Recrutamento Clássico (1★–4★)</button>
+        <button class="banner-tab ${isGem ? 'active' : ''}" data-mode="gem">${ICONS.gem} Banner Estelar (4★ a 6★)</button>
+        <button class="banner-tab ${!isGem ? 'active' : ''}" data-mode="gold">${ICONS.gem} Recrutamento Clássico (1★ a 4★)</button>
       </div>
 
       ${bannerTriptychHtml}
@@ -622,12 +624,12 @@ function renderGacha() {
       <div class="gacha-hero-banner ${isGem ? '' : 'gold-mode'}">
         <div class="banner-tags-row">
           ${isGem
-            ? '<span class="banner-tag">10x GARANTE 4★</span><span class="banner-tag">5★/6★ EM 70 TIROS</span>'
+            ? '<span class="banner-tag">SOMENTE 4★ A 6★</span><span class="banner-tag">5★/6★ EM 70 TIROS</span>'
             : '<span class="banner-tag">10x GARANTE 3★</span><span class="banner-tag">ÓTIMO PARA FUSÃO</span>'
           }
         </div>
-        <h3>${isGem ? 'Invocação das Valquírias' : 'Recrutamento da Guilda'}</h3>
-        <p>${isGem ? 'Chance de invocar Seraphina, Raika e Hikari (6★ Míticas) e Homura (5★)!' : 'Mais barato em diamantes para colecionar e fundir garotas de 1★ a 4★!'}</p>
+        <h3>${isGem ? 'Ascensão da Alvorada' : 'Recrutamento da Guilda'}</h3>
+        <p>${isGem ? 'Invoque Elena Ascendida, Britta, Seraphina (6★ Míticas) e os campeões mais raros do reino!' : 'Mais barato em diamantes para colecionar e fundir garotas de 1★ a 4★!'}</p>
 
         <div class="banner-art-row">${showcaseHtml}</div>
 
@@ -1423,6 +1425,7 @@ function openCharModal(charId) {
         <div class="skill-card-top">
           <div class="skill-card-title">${elIcon(c.element)} ${c.skill}</div>
           <span class="skill-tag-pill">${c.skillTag || 'Skill Elemental'}</span>
+          <span class="skill-tag-pill" style="background:rgba(56,189,248,0.16);border-color:rgba(56,189,248,0.45);color:#7dd3fc;">CD: ${getCharCooldown(c)}t</span>
         </div>
         <div class="skill-dmg-banner">
           <span class="skill-dmg-label">${skillMult > 0 ? `Dano da Skill (${el.name})` : `Ação Tática (${el.name})`}</span>
@@ -1513,30 +1516,49 @@ function openCharModal(charId) {
 // ==========================================
 function renderBattle() {
   const myPower = getTeamPower(state);
+  const maxCleared = (state.clearedStages || []).reduce((m, id) => Math.max(m, Number(id) || 0), 0);
+  if (maxCleared >= (state.maxUnlockedStage || 1) && maxCleared < STAGES.length) {
+    state.maxUnlockedStage = maxCleared + 1;
+    saveState(state);
+  }
+  const isChapUnlocked = ch => ch.unlocked && (state.maxUnlockedStage || 1) >= (ch.reqStage || 1);
+  if (!isChapUnlocked(CHAPTERS.find(c => c.id === activeChapter) || CHAPTERS[0])) {
+    activeChapter = 1;
+  }
   const currentChap = CHAPTERS.find(c => c.id === activeChapter) || CHAPTERS[0];
+  const isEmerald = currentChap.theme === 'emerald';
+  setVfxTheme(isEmerald ? 'emerald' : 'dark');
   const chapterStages = STAGES.filter(st => (st.chapter || 1) === activeChapter);
 
-  const chapterTabsHtml = CHAPTERS.map(ch => `
-    <button
-      class="chapter-tab ${ch.id === activeChapter ? 'active' : ''} ${ch.unlocked ? '' : 'locked'}"
-      data-chapter-id="${ch.id}"
-      ${ch.unlocked ? '' : 'disabled'}
-      title="${ch.unlocked ? ch.title : `${ch.title} (Bloqueado)`}"
-    >
-      ${ch.label}${ch.unlocked ? '' : ' 🔒'}
-    </button>
-  `).join('');
+  const chapterTabsHtml = CHAPTERS.map(ch => {
+    const canOpen = isChapUnlocked(ch);
+    const lockMsg = ch.unlocked
+      ? `Vença a fase 1-10 para desbloquear ${ch.title}`
+      : `${ch.title} (Em breve)`;
+    return `
+      <button
+        class="chapter-tab ${ch.theme === 'emerald' ? 'emerald-tab' : ''} ${ch.id === activeChapter ? 'active' : ''} ${canOpen ? '' : 'locked'}"
+        data-chapter-id="${ch.id}"
+        ${canOpen ? '' : 'disabled'}
+        title="${canOpen ? ch.title : lockMsg}"
+      >
+        ${ch.label}${canOpen ? '' : ' 🔒'}
+      </button>
+    `;
+  }).join('');
 
   const resets = state.prestigeResets || 0;
   const dmgBonusPct = resets * 25;
   const resetCost = getPrestigeResetCost(state);
+  const hpRatePct = isEmerald ? 28 : 18;
+  const atkRatePct = isEmerald ? 24 : 14;
 
   const stagesHtml = chapterStages.map(rawSt => {
     const st = getScaledStage(rawSt, state);
     const unlocked = st.id <= state.maxUnlockedStage;
     const cleared = state.clearedStages.includes(st.id);
     const el = ELEMENTS[st.element];
-    const scaledPower = Math.round(st.power * (1 + resets * 0.16));
+    const scaledPower = st.power;
     const ratio = (myPower * getPrestigeDamageMult(state)) / scaledPower;
     const diffColor = ratio >= 1.05 ? '#4ade80' : ratio >= 0.75 ? '#facc15' : '#fb7185';
     const diffText = ratio >= 1.05 ? 'Favorável' : ratio >= 0.75 ? 'Equilibrado' : 'Difícil';
@@ -1552,6 +1574,7 @@ function renderBattle() {
             <span style="font-size:11px;">${elIcon(st.element)} ${el.name}</span>
           </div>
           <div class="stage-name">${st.enemyName}</div>
+          ${st.bossAbility ? `<div style="font-size:10px;color:#6ee7b7;font-weight:800;margin-bottom:2px;">Poder: ${st.bossAbility.name} (${st.bossAbility.desc})</div>` : ''}
           <div class="stage-meta">
             Poder Inimigo: <strong style="color:${diffColor};">${fmt(scaledPower)} (${diffText})</strong>
           </div>
@@ -1567,8 +1590,12 @@ function renderBattle() {
     `;
   }).join('');
 
+  const chapHeaderStyle = isEmerald
+    ? 'background:linear-gradient(135deg,rgba(16,185,129,0.22),rgba(6,78,59,0.55));border:1px solid rgba(52,211,153,0.45);border-radius:12px;padding:8px 11px;'
+    : '';
+
   screenEl.innerHTML = `
-    <div class="screen-pad">
+    <div class="screen-pad ${isEmerald ? 'emerald-theme' : ''}">
       <div class="section-title">
         <h2>${ICONS.swords} Campanha &amp; Bosses</h2>
         <span style="font-size:12px;color:#fb923c;font-weight:800;">Seu Poder: ${fmt(myPower)}</span>
@@ -1576,19 +1603,19 @@ function renderBattle() {
 
       <div style="background:linear-gradient(135deg,rgba(147,51,234,0.22),rgba(15,23,42,0.92));border:1.5px solid rgba(192,132,252,0.45);border-radius:14px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;">
         <div style="font-size:11px;line-height:1.45;">
-          <div style="font-weight:900;color:#e9d5ff;font-size:12px;">🔄 Renascimento #${resets} ${dmgBonusPct > 0 ? `<span style="color:#4ade80;">(+${dmgBonusPct}% Dano)</span>` : ''}</div>
-          <div style="color:#cbd5e1;">Monstros: <strong style="color:#fb7185;">+${resets * 18}% HP / +${resets * 14}% ATK</strong> • Sem limite de nível!</div>
+          <div style="font-weight:900;color:#e9d5ff;font-size:12px;">Renascimento #${resets} ${dmgBonusPct > 0 ? `<span style="color:#4ade80;">(+${dmgBonusPct}% Dano)</span>` : ''}</div>
+          <div style="color:#cbd5e1;">${currentChap.label}: <strong style="color:#fb7185;">+${resets * hpRatePct}% HP / +${resets * atkRatePct}% ATK</strong> • Sem limite de nível!</div>
         </div>
         <button class="btn btn-purple btn-sm" id="btn-open-prestige" style="white-space:nowrap;">
-          💎 Resetar (${fmt(resetCost)})
+          Resetar (${fmt(resetCost)} ${ICONS.gem})
         </button>
       </div>
 
       <div class="chapter-tabs">${chapterTabsHtml}</div>
 
       <div style="font-size:11px;color:#cbd5e1;display:flex;justify-content:space-between;align-items:center;">
-        <span><strong style="color:#fde047;">${currentChap.label}:</strong> ${currentChap.title}</span>
-        <span style="color:#94a3b8;">1-1 até 1-10</span>
+        <span><strong style="color:${isEmerald ? '#6ee7b7' : '#fde047'};">${currentChap.label}:</strong> ${currentChap.title}</span>
+        <span style="color:#94a3b8;">${currentChap.range || '1-1 até 1-10'}</span>
       </div>
 
       <div class="stage-list">${stagesHtml}</div>
@@ -1776,6 +1803,7 @@ function startAutoBattle(stageId, isUnderworld = false) {
       skill: base.skill,
       skillTag: base.skillTag || 'Skill Elemental',
       skillMult: base.skillMult ?? 1.4,
+      skillCooldown: getCharCooldown(base),
       skillCritBonus: base.skillCritBonus || 0,
       skillHealPct: base.skillHealPct || 0,
       skillHealMode: base.skillHealMode || null,
@@ -1783,6 +1811,8 @@ function startAutoBattle(stageId, isUnderworld = false) {
       skillRevivePct: base.skillRevivePct || 0,
       skillEffects: Array.isArray(base.skillEffects) ? base.skillEffects : [],
       skillStolen: false,
+      silenceImmune: Boolean(base.silenceImmune),
+      silencedTurns: 0,
       img: base.img,
       rarity: base.rarity,
       atk: stats.atk,
@@ -1812,6 +1842,8 @@ function startAutoBattle(stageId, isUnderworld = false) {
     dotDmg: 0,
     dotTurns: 0,
     stolenSkill: null,
+    bossAbility: stage.bossAbility || null,
+    chapter: stage.chapter || 1,
   };
 
   // Underworld Boss Mechanic: Malakor steals 1 skill from a random heroine for the entire battle!
@@ -1836,6 +1868,7 @@ function startAutoBattle(stageId, isUnderworld = false) {
       return `
         <div class="ally-fighter ${a.hp <= 0 ? 'ko' : ''}" id="ally-${i}" style="position:relative;">
           ${a.skillStolen ? `<div style="position:absolute;top:-6px;left:50%;transform:translateX(-50%);z-index:3;background:#e11d48;color:#fff;font-size:8px;font-weight:900;padding:1px 5px;border-radius:99px;white-space:nowrap;box-shadow:0 2px 6px rgba(225,29,72,0.7);">SKILL ROUBADA</div>` : ''}
+          <div class="silence-badge" style="display:none;">SILENCIADO</div>
           <div class="rarity-${a.rarity}" style="border-radius:11px;padding:2px;${a.skillStolen ? 'box-shadow:0 0 12px rgba(225,29,72,0.8);' : ''}">
             <div class="img-clip square"><img class="face-focus" src="${a.img}" alt="${a.name}" style="${faceStyle(CHAR_MAP[a.id], 1.42)}" /></div>
           </div>
@@ -1859,7 +1892,7 @@ function startAutoBattle(stageId, isUnderworld = false) {
     ` : '';
 
     openModal(`
-      <div class="arena-box" id="arena-box" style="position:relative;overflow:hidden;">
+      <div class="arena-box ${enemy.chapter === 2 ? 'emerald-arena' : ''}" id="arena-box" style="position:relative;overflow:hidden;">
         <div class="arena-top-bar">
           <span style="font-size:12px;font-weight:800;color:#fde047;">${stage.code} • ${stage.name}</span>
           <div style="display:flex;gap:6px;">
@@ -1969,8 +2002,18 @@ function startAutoBattle(stageId, isUnderworld = false) {
     const eSh = document.getElementById('enemy-shield-fill');
     if (eSh) eSh.style.width = `${Math.min(100, Math.round((enemy.shield / enemy.maxHp) * 100))}%`;
     allies.forEach((a, i) => {
-      const shEl = document.getElementById(`ally-${i}`)?.querySelector('.hp-shield-bar');
+      const cardEl = document.getElementById(`ally-${i}`);
+      const shEl = cardEl?.querySelector('.hp-shield-bar');
       if (shEl) shEl.style.width = `${Math.min(100, Math.round((a.shield / a.maxHp) * 100))}%`;
+      const silEl = cardEl?.querySelector('.silence-badge');
+      if (silEl) {
+        if (a.silencedTurns > 0 && a.hp > 0) {
+          silEl.style.display = 'block';
+          silEl.textContent = `SILENCIADO (${a.silencedTurns}t)`;
+        } else {
+          silEl.style.display = 'none';
+        }
+      }
     });
   }
 
@@ -2007,7 +2050,10 @@ function startAutoBattle(stageId, isUnderworld = false) {
       const { mult, label } = getElementMultiplier(ally.element, enemy.element);
       const elColor = ELEMENTS[ally.element].color;
       ally.turns += 1;
-      const isSkillTurn = !ally.skillStolen && (ally.turns % 2 === 1); // Triggers signature Skill every 2 turns (unless stolen!)
+      const cd = ally.skillCooldown || 2;
+      const wasSilenced = ally.silencedTurns > 0;
+      if (wasSilenced) ally.silencedTurns -= 1;
+      const isSkillTurn = !ally.skillStolen && !wasSilenced && ((ally.turns - 1) % cd === 0);
       const activeMult = isSkillTurn ? ally.skillMult : 1.0;
       const isTacticalNoDmg = isSkillTurn && activeMult <= 0;
       const effects = isSkillTurn ? (ally.skillEffects || []) : [];
@@ -2138,6 +2184,17 @@ function startAutoBattle(stageId, isUnderworld = false) {
             fxNotes.push(revivedName
               ? `<span style="color:#38bdf8;">✨ RESSUSCITOU ${revivedName} + Cura!</span>`
               : `<span style="color:#4ade80;">💖 Cura Grupo +${Math.round(val * 100)}%</span>`);
+          } else if (ef.type === 'cleanse') {
+            let cleansed = 0;
+            allies.forEach(a => {
+              if (a.hp > 0 && a.silencedTurns > 0) {
+                a.silencedTurns = 0;
+                cleansed += 1;
+              }
+            });
+            fxNotes.push(cleansed > 0
+              ? `<span style="color:#fef08a;">Purificou Silêncio (${cleansed})</span>`
+              : `<span style="color:#fef08a;">Purificação Sagrada</span>`);
           }
         }
       }
@@ -2218,7 +2275,7 @@ function startAutoBattle(stageId, isUnderworld = false) {
         } else {
           const moveTxt = isSkillTurn
             ? `usou <strong style="color:${elColor};">${ally.skill}</strong>`
-            : `atacou`;
+            : (wasSilenced ? `atacou <span style="color:#6ee7b7;">(Silenciado)</span>` : `atacou`);
           logEl.innerHTML = `<strong>${ally.name}</strong> ${moveTxt} e causou <strong style="color:${elColor};font-size:13px;">${fmt(dmg)}</strong>!${healText} ${label ? `<span style="color:#4ade80;margin-left:4px;">${label}</span>` : ''}`;
         }
       }
@@ -2291,7 +2348,49 @@ function startAutoBattle(stageId, isUnderworld = false) {
         if (enemy.atkBuffTurns === 0) enemy.atkBuffPct = 0;
       }
 
-      sfx.hit(useStolen && !bossNoDmg);
+      // Chapter 2 Boss Abilities (triggers every N enemy turns)
+      const useBossAbility = Boolean(enemy.bossAbility && (enemy.turns % (enemy.bossAbility.every || 3) === 1));
+      if (useBossAbility) {
+        const ab = enemy.bossAbility;
+        if (ab.type === 'shield_bark') {
+          const sh = Math.round(enemy.maxHp * (ab.value || 0.18));
+          enemy.shield = Math.max(enemy.shield, sh);
+          bossFxNotes.push(`${ab.name}: Escudo +${fmt(sh)}`);
+        } else if (ab.type === 'toxic_mist' || ab.type === 'emerald_roar') {
+          if (ab.type === 'emerald_roar') {
+            enemy.atkBuffPct = ab.value || 0.25;
+            enemy.atkBuffTurns = 2;
+          }
+          const splashRatio = ab.type === 'toxic_mist' ? (ab.value || 0.24) : 0.22;
+          const splashDmg = Math.max(10, Math.round(enemy.atk * splashRatio));
+          allies.forEach((al, idx) => {
+            if (al.hp <= 0 || idx === targetIndex) return;
+            let abs = 0;
+            if (al.shield > 0) {
+              abs = Math.min(al.shield, splashDmg);
+              al.shield -= abs;
+            }
+            const real = Math.max(0, splashDmg - abs);
+            al.hp = Math.max(0, al.hp - real);
+            const el = document.getElementById(`ally-${idx}`);
+            if (el) {
+              const fill = el.querySelector('.hp-bar-fill');
+              if (fill) fill.style.width = `${Math.max(0, Math.round((al.hp / al.maxHp) * 100))}%`;
+              if (al.hp <= 0) el.classList.add('ko');
+            }
+          });
+          bossFxNotes.push(ab.type === 'toxic_mist' ? `${ab.name}: veneno em área!` : `${ab.name}: +25% ATK e dano em área!`);
+        } else if (ab.type === 'ancestral_silence') {
+          const sTurns = ab.turns || 2;
+          allies.forEach(al => {
+            if (al.hp > 0 && !al.silenceImmune) al.silencedTurns = sTurns;
+          });
+          bossFxNotes.push(`${ab.name}: grupo silenciado por ${sTurns} rodadas!`);
+        }
+        triggerArenaShake();
+      }
+
+      sfx.hit((useStolen && !bossNoDmg) || useBossAbility);
       if (useStolen && !bossNoDmg) triggerArenaShake();
       updateStatusVisuals();
       const allyEl = document.getElementById(`ally-${targetIndex}`);
@@ -2325,7 +2424,7 @@ function startAutoBattle(stageId, isUnderworld = false) {
         } else if (useStolen) {
           logEl.innerHTML = `<strong style="color:#fb7185;">${enemy.name}</strong> usou <strong style="color:#fde047;">${enemy.stolenSkill.name}</strong> (roubada!) em <strong>${target.name}</strong> por <strong style="color:#fb7185;">${fmt(dmg)}</strong>${bossCrit ? ' CRIT!' : ''}!${bossFxTxt}${shieldNote}${dotNote}`;
         } else {
-          logEl.innerHTML = `<strong style="color:#fb7185;">${enemy.name}</strong> atacou <strong>${target.name}</strong> por <strong style="color:#fb7185;">${fmt(dmg)}</strong>!${shieldNote}${dotNote}`;
+          logEl.innerHTML = `<strong style="color:#fb7185;">${enemy.name}</strong> atacou <strong>${target.name}</strong> por <strong style="color:#fb7185;">${fmt(dmg)}</strong>!${bossFxTxt}${shieldNote}${dotNote}`;
         }
       }
     }
@@ -3301,6 +3400,7 @@ function startPvpBattle(opponent) {
       element: base.element,
       skill: base.skill,
       skillMult: base.skillMult ?? 1.4,
+      skillCooldown: getCharCooldown(base),
       skillEffects: Array.isArray(base.skillEffects) ? base.skillEffects : [],
       img: base.img,
       rarity: base.rarity,
@@ -3506,7 +3606,8 @@ function startPvpBattle(opponent) {
     }
 
     actor.turns += 1;
-    const isSkill = actor.turns % 2 === 1;
+    const actorCd = actor.skillCooldown || 2;
+    const isSkill = ((actor.turns - 1) % actorCd) === 0;
     const activeMult = isSkill ? actor.skillMult : 1.0;
     const noDmg = isSkill && activeMult <= 0;
     const effects = isSkill ? actor.skillEffects : [];
@@ -3595,6 +3696,16 @@ function startPvpBattle(opponent) {
             if (u.hp > 0) { u.hp = Math.min(u.maxHp, u.hp + Math.round(u.maxHp * val)); syncBar(u, myPrefix, i, true); }
           });
           notes.push('Cura Grupo');
+        } else if (ef.type === 'cleanse') {
+          mySide.forEach(u => {
+            if (u.hp > 0) {
+              u.defBreakPct = 0;
+              u.defBreakTurns = 0;
+              u.dotDmg = 0;
+              u.dotTurns = 0;
+            }
+          });
+          notes.push('Purificacao');
         } else if (ef.type === 'revive') {
           const fallen = mySide.find(u => u.hp <= 0);
           if (fallen) {
@@ -3642,6 +3753,7 @@ function renderScreen() {
   if (currentTab === 'underworld') setVfxTheme('underworld');
   else if (currentTab === 'gacha') setVfxTheme('light');
   else if (currentTab === 'arena') setVfxTheme('fire');
+  else if (currentTab === 'battle' && activeChapter === 2) setVfxTheme('emerald');
   else setVfxTheme(feat?.element || 'light');
 
   if (currentTab === 'home') renderHome();
@@ -3706,7 +3818,7 @@ async function bootApp() {
   const fillEl = document.getElementById('boot-bar-fill');
   const pctEl = document.getElementById('boot-pct');
 
-  await loadAssetBundle('assets/bundle.pak?v=62', pct => {
+  await loadAssetBundle('assets/bundle.pak?v=84', pct => {
     if (fillEl) fillEl.style.width = `${pct}%`;
     if (pctEl) pctEl.textContent = `Carregando recursos... ${pct}%`;
   });

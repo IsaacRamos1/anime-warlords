@@ -9,7 +9,7 @@ const THEMES = {
   light:      { colors: ['#fde047', '#fef08a', '#ffffff'], dirY: -1, speed: 0.35, size: [1.5, 3.6], count: 28, shape: 'star' },
   dark:       { colors: ['#c084fc', '#f472b6', '#818cf8'], dirY: -1, speed: 0.42, size: [1.8, 4.0], count: 26, shape: 'ember' },
   emerald:    { colors: ['#10b981', '#34d399', '#fde047', '#6ee7b7'], dirY: -1, speed: 0.50, size: [2.0, 4.6], count: 30, shape: 'petal' },
-  underworld: { colors: ['#e11d48', '#fb7185', '#f97316'], dirY: -1, speed: 0.95, size: [1.8, 4.2], count: 34, shape: 'ember' },
+  underworld: { colors: ['#22d3ee', '#38bdf8', '#818cf8', '#e0f2fe'], dirY: -1, speed: 0.85, size: [1.8, 4.2], count: 34, shape: 'star' },
 };
 
 let canvas = null;

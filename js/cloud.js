@@ -62,6 +62,7 @@ async function callRpc(fnName, payload) {
   }
   try {
     const baseUrl = SUPABASE_URL.replace(/\/rest\/v1\/?$/i, '').replace(/\/$/, '');
+    const bodyStr = JSON.stringify(payload);
     const resp = await fetch(`${baseUrl}/rest/v1/rpc/${fnName}`, {
       method: 'POST',
       headers: {
@@ -69,7 +70,8 @@ async function callRpc(fnName, payload) {
         apikey: SUPABASE_ANON_KEY,
         Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
       },
-      body: JSON.stringify(payload),
+      body: bodyStr,
+      keepalive: bodyStr.length < 60000,
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
@@ -87,15 +89,34 @@ export const cloudStatus = {
   lastError: null,
 };
 
+const SAVE_STORAGE_KEY = 'anime_warlords_save_v1';
 let syncTimer = null;
+let retryTimer = null;
+let pendingStateRef = null;
+let inFlightSave = false;
+
+export function hasPendingCloudSave() {
+  return Boolean(pendingStateRef);
+}
 
 export function scheduleCloudSave(state, onStatusChange = null) {
   if (!isCloudConfigured()) return;
   if (cloudStatus.state === 'conflict') return; // Never overwrite a newer session on another device!
+  pendingStateRef = state;
   clearTimeout(syncTimer);
   syncTimer = setTimeout(() => {
     pushCloudSave(state, onStatusChange);
-  }, 2500);
+  }, 1000);
+}
+
+export function flushCloudSave(state, onStatusChange = null) {
+  if (!isCloudConfigured()) return;
+  if (cloudStatus.state === 'conflict') return;
+  const target = state || pendingStateRef;
+  if (!target || !pendingStateRef) return;
+  clearTimeout(syncTimer);
+  clearTimeout(retryTimer);
+  pushCloudSave(target, onStatusChange);
 }
 
 export async function pushCloudSave(state, onStatusChange = null) {
@@ -103,6 +124,16 @@ export async function pushCloudSave(state, onStatusChange = null) {
     cloudStatus.state = 'unconfigured';
     return { ok: false, offline: true };
   }
+  clearTimeout(syncTimer);
+  clearTimeout(retryTimer);
+  pendingStateRef = state;
+  if (inFlightSave) {
+    // Another save is already in-flight; re-schedule right after it completes
+    retryTimer = setTimeout(() => pushCloudSave(state, onStatusChange), 800);
+    return { ok: false, queued: true };
+  }
+
+  inFlightSave = true;
   cloudStatus.state = 'saving';
   cloudStatus.lastError = null;
   if (onStatusChange) onStatusChange(cloudStatus);
@@ -115,13 +146,24 @@ export async function pushCloudSave(state, onStatusChange = null) {
     p_revision: nextRev,
     p_data: state,
   });
+  inFlightSave = false;
 
-  if (res.ok) {
+  if (res.ok && !res.throttled) {
     state.cloudRevision = res.revision || nextRev;
+    state.lastCloudSavedAt = Date.now();
+    pendingStateRef = null;
+    try {
+      localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(state));
+    } catch {}
     cloudStatus.state = 'synced';
     cloudStatus.lastSyncAt = Date.now();
     cloudStatus.lastError = null;
+  } else if (res.throttled) {
+    // Server asked to wait briefly; automatically retry so progress is never dropped!
+    cloudStatus.state = 'saving';
+    retryTimer = setTimeout(() => pushCloudSave(state, onStatusChange), 1200);
   } else if (res.conflict) {
+    pendingStateRef = null;
     cloudStatus.state = 'conflict';
     cloudStatus.lastError = res.message || 'Conta atualizada em outro dispositivo.';
   } else {

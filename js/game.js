@@ -2,8 +2,8 @@
 // ANIME WARLORDS — State, Gacha & Mechanics
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=70';
-import { generateSessionToken, generateTransferCode, scheduleCloudSave, updateCloudTeamMeta } from './cloud.js?v=71';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=88';
+import { generateSessionToken, generateTransferCode, scheduleCloudSave, updateCloudTeamMeta } from './cloud.js?v=88';
 
 const SAVE_KEY = 'anime_warlords_save_v1';
 const ENERGY_REGEN_SECONDS = 25; // Fast & fun regen (1 energy every 25s)
@@ -136,6 +136,7 @@ export function buildTeamSnapshot(state) {
 let teamMetaTimer = null;
 export function saveState(state, skipCloud = false) {
   try {
+    if (!skipCloud) state.localUpdatedAt = Date.now();
     localStorage.setItem(SAVE_KEY, JSON.stringify(state));
     if (!skipCloud) {
       scheduleCloudSave(state);
@@ -144,7 +145,7 @@ export function saveState(state, skipCloud = false) {
         if (state.sessionToken) {
           updateCloudTeamMeta(state.sessionToken, getTeamPower(state), buildTeamSnapshot(state));
         }
-      }, 3200);
+      }, 2200);
     }
   } catch (e) {
     console.warn('Could not save state:', e);
@@ -231,6 +232,41 @@ export function getCharStats(charId, ownedEntry) {
   const hp  = Math.round(base.hp * mult);
   const power = Math.round(atk * 1.45 + def * 1.15 + hp * 0.22);
   return { atk, def, hp, power, level, awake, growthPct: Math.round(growth * 100), awakePct: Math.round(awakeRate * 100) };
+}
+
+// PvP Arena Balanced Stats (Soft Power Compression + Prestige Cap at +25%)
+export function getPvpPrestigeMult(prestigeResets) {
+  return 1 + Math.min(0.25, Math.max(0, Number(prestigeResets) || 0) * 0.125);
+}
+
+export function getPvpCharStats(charId, ownedEntry) {
+  const base = CHAR_MAP[charId];
+  if (!base) return { atk: 1, def: 1, hp: 1, power: 1 };
+  const level = Math.max(1, ownedEntry?.level ?? 1);
+  const awake = Math.max(0, ownedEntry?.awake ?? 0);
+  const growth = LEVEL_GROWTH_BY_RARITY[base.rarity] ?? 0.14;
+  const awakeRate = AWAKE_GROWTH_BY_RARITY[base.rarity] ?? 0.10;
+  const levelMult = 1 + (level - 1) * growth;
+  const fullAwake = Math.min(awake, 10);
+  const extraAwake = Math.max(0, awake - 10);
+  const awakeMult = 1 + fullAwake * awakeRate + extraAwake * (awakeRate * 0.25);
+  const rawMult = levelMult * awakeMult;
+  // Soft power-law compression: 10x campaign gap compresses to ~1.45x in PvP
+  const pvpMult = rawMult <= 3.0 ? rawMult : 3.0 * Math.pow(rawMult / 3.0, 0.16);
+  const atk = Math.round(base.atk * pvpMult);
+  const def = Math.round(base.def * pvpMult);
+  const hp  = Math.round(base.hp * pvpMult * 1.65);
+  const power = Math.round(atk * 1.45 + def * 1.15 + hp * 0.18);
+  return { atk, def, hp, power, level, awake };
+}
+
+export function getPvpTeamPower(members, prestigeResets = 0) {
+  const pMult = getPvpPrestigeMult(prestigeResets);
+  const sum = (members || []).reduce((acc, m) => {
+    if (!m || !CHAR_MAP[m.id]) return acc;
+    return acc + getPvpCharStats(m.id, m).power;
+  }, 0);
+  return Math.round(sum * pMult);
 }
 
 export function getLevelUpCost(level, rarity) {
@@ -765,20 +801,31 @@ export function getUnderworldBossState(state) {
   const level = Math.max(1, state.underworldBoss?.level || 1);
   const kills = Math.max(0, state.underworldBoss?.kills || 0);
   const element = UNDERWORLD_ELEMENTS[(level - 1) % UNDERWORLD_ELEMENTS.length];
-  const hp = Math.round(900 * Math.pow(1.16, level - 1));
-  const atk = Math.round(38 * Math.pow(1.12, level - 1));
+  const isMilestone = (level % 5 === 0);
+  const hasAbyssDrain = level >= 10;
+  const baseHp = Math.round(900 * Math.pow(1.20, level - 1));
+  const baseAtk = Math.round(38 * Math.pow(1.15, level - 1));
+  const hp = isMilestone ? Math.round(baseHp * 1.18) : baseHp;
+  const atk = isMilestone ? Math.round(baseAtk * 1.10) : baseAtk;
   const energyCost = 6;
   const rewardEnergy = 8 + Math.min(12, Math.floor((level - 1) / 2));
-  const rewardGold = 450 + (level - 1) * 160;
-  const rewardGems = 50 + (level - 1) * 15;
-  const rewardXp = 65 + (level - 1) * 20;
+  const baseGold = 450 + (level - 1) * 210;
+  const baseGems = 50 + (level - 1) * 18;
+  const rewardGold = isMilestone ? Math.round(baseGold * 1.5) : baseGold;
+  const rewardGems = isMilestone ? Math.round(baseGems * 2.5) : baseGems;
+  const rewardXp = Math.round((65 + (level - 1) * 24) * (isMilestone ? 1.5 : 1));
   const adaptation = UNDERWORLD_ADAPTATIONS[(level - 1) % UNDERWORLD_ADAPTATIONS.length];
+  const weakTo = Object.values(ELEMENTS).find(e => e.strongAgainst === element)?.id || 'light';
 
   return {
-    name: `Malakor, Soberano do Submundo`,
+    name: isMilestone ? `Vaelor, Soberano do Vazio` : `Vaelor, Monarca do Abismo`,
     level,
     kills,
     element,
+    weakTo,
+    isMilestone,
+    hasAbyssDrain,
+    elementRiftBonus: 0.25,
     hp,
     atk,
     energyCost,

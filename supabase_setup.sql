@@ -108,9 +108,9 @@ begin
     return jsonb_build_object('ok', true, 'revision', greatest(1, p_revision));
   end if;
 
-  -- Proteção anti-spam básica (mínimo 1s entre gravações na mesma conta)
-  if now() - v_row.updated_at < interval '1 second' then
-    return jsonb_build_object('ok', true, 'revision', v_row.revision, 'throttled', true);
+  -- Proteção anti-spam leve (300ms) retornando ok=false para o cliente reenviar em vez de descartar silenciosamente
+  if now() - v_row.updated_at < interval '300 milliseconds' then
+    return jsonb_build_object('ok', false, 'revision', v_row.revision, 'throttled', true, 'error', 'Aguarde um instante para salvar novamente.');
   end if;
 
   -- Proteção multi-dispositivo (impede dispositivo antigo de sobrescrever sessão mais nova)
@@ -359,7 +359,9 @@ begin
     end loop;
 
     update aw_seasons set closed = true where season_number = v_cur.season_number;
-    update aw_saves set pvp_mmr = 1000, pvp_wins = 0, pvp_losses = 0;
+    update aw_saves
+       set pvp_mmr = 1000, pvp_wins = 0, pvp_losses = 0
+     where session_token is not null;
 
     insert into aw_seasons (season_number, started_at, ends_at, closed)
     values (v_cur.season_number + 1, now(), now() + interval '5 days', false)

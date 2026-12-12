@@ -2,10 +2,10 @@
 // ANIME WARLORDS — UI & Screen Controller
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=84';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=88';
 import {
   loadState, saveState, resetSave, sanitizeLoadedState, sanitizePlayerName, buildTeamSnapshot, xpForNextLevel, tickEnergy,
-  getCharStats, getLevelUpCost, getTeamPower, getElementMultiplier,
+  getCharStats, getPvpCharStats, getPvpPrestigeMult, getPvpTeamPower, getLevelUpCost, getTeamPower, getElementMultiplier,
   performGacha, levelUpChar, awakenChar, awakenAllChars, toggleTeamMember,
   COMBINE_REQUIRED, getCombinableCountByRarity, combineSelectedCards,
   autoOptimizeTeam, runQuickQuest, claimDailyGift, completeStageVictory,
@@ -14,17 +14,17 @@ import {
   getAchievementState, countClaimableAchievements, claimAchievement,
   getPrestigeDamageMult, getPrestigeResetCost, getScaledStage, performPrestigeReset, getCharCooldown,
   getUnderworldBossState, completeUnderworldVictory
-} from './game.js?v=77';
+} from './game.js?v=88';
 import { sfx } from './sfx.js?v=33';
 import { ICONS, elIcon } from './icons.js?v=71';
 import { loadAssetBundle, hydrateGameAssets, resolveAsset } from './assets.js?v=33';
 import {
-  isCloudConfigured, cloudStatus, pushCloudSave, loadCloudByCode,
+  isCloudConfigured, cloudStatus, pushCloudSave, flushCloudSave, loadCloudByCode,
   syncCloudByToken, rotateCloudCode, generateTransferCode,
   updateCloudTeamMeta, setCloudPlayerName, fetchArenaHub,
   arenaTicketAction, reportPvpResult, claimSeasonReward, setPvpOptOut
-} from './cloud.js?v=73';
-import { initAmbientVfx, setVfxTheme } from './vfx.js?v=74';
+} from './cloud.js?v=88';
+import { initAmbientVfx, setVfxTheme } from './vfx.js?v=88';
 
 let state = loadState();
 let currentTab = 'home';
@@ -753,12 +753,13 @@ function triggerSummon(mode, count) {
 
   function showSummaryModal() {
     const cardsHtml = res.results.map((item, idx) => {
-      const c = item.char;
+      const c = CHAR_MAP[item.char.id] || item.char;
+      const imgSrc = resolveAsset(c.img);
       return `
-        <div class="summon-card rarity-${c.rarity}" data-expand-char="${c.id}" title="Toque para expandir" style="animation-delay:${idx * 0.06}s;cursor:pointer;">
+        <div class="summon-card rarity-${c.rarity}" data-expand-char="${c.id}" title="Toque para expandir" style="animation-delay:${idx * 0.05}s;cursor:pointer;">
           ${item.isNew ? '<span class="summon-new-tag">NOVO!</span>' : ''}
           <div class="summon-card-inner">
-            <div class="img-clip square"><img class="face-focus" src="${c.img}" alt="${c.name}" style="${faceStyle(c, 1.35)}" /></div>
+            <div class="img-clip square"><img class="face-focus" src="${imgSrc}" alt="${c.name}" style="${faceStyle(c, 1.35)}" /></div>
             <div style="font-size:12px;font-weight:800;margin-top:4px;">${elIcon(c.element)} ${c.name}</div>
             <div style="font-size:11px;color:#fde047;">${starsStr(c.rarity)}</div>
           </div>
@@ -792,7 +793,8 @@ function triggerSummon(mode, count) {
   }
 
   function showSpotlightThenSummary(item) {
-    const c = item.char;
+    const c = CHAR_MAP[item.char.id] || item.char;
+    const imgSrc = resolveAsset(c.img);
     const rar = RARITIES[c.rarity];
     const el = ELEMENTS[c.element];
     const sp = document.createElement('div');
@@ -803,7 +805,7 @@ function triggerSummon(mode, count) {
       <div class="spotlight-rays"></div>
       <div class="spotlight-card-frame rarity-${c.rarity}">
         ${item.isNew ? '<span class="summon-new-tag" style="font-size:11px;padding:3px 9px;">NOVO!</span>' : ''}
-        <img src="${c.img}" alt="${c.name}" />
+        <img src="${imgSrc}" alt="${c.name}" />
       </div>
       <div class="spotlight-info">
         <div style="font-size:12px;font-weight:900;color:${rar.color};letter-spacing:0.8px;">
@@ -1691,45 +1693,64 @@ function openPrestigeModal() {
 function renderUnderworld() {
   const boss = getUnderworldBossState(state);
   const el = ELEMENTS[boss.element];
+  const weakEl = ELEMENTS[boss.weakTo] || ELEMENTS.light;
   const myPower = getTeamPower(state);
   const dmgBonusPct = (state.prestigeResets || 0) * 25;
   const bossImg = resolveAsset(boss.img);
+
+  const mechanicsHtml = [
+    `<div style="font-size:10px;color:#cbd5e1;"><strong style="color:#4ade80;">Fenda Elemental:</strong> heróis de <strong style="color:${weakEl.color};">${weakEl.name}</strong> causam +25% de dano extra</div>`,
+    `<div style="font-size:10px;color:#cbd5e1;"><strong style="color:#22d3ee;">Modo Fúria:</strong> abaixo de 50% HP, Vaelor desperta +20% ATK</div>`,
+    `<div style="font-size:10px;color:#cbd5e1;"><strong style="color:#a5b4fc;">Maldição do Abismo:</strong> 1% de chance por duelo de silenciar 1 aliado pela luta inteira</div>`,
+    boss.isMilestone
+      ? `<div style="font-size:10px;color:#fde047;"><strong>Marco Supremo (Nv.${boss.level}):</strong> golpe em área a cada 3 rodadas e 2.5x Diamantes!</div>`
+      : `<div style="font-size:10px;color:#94a3b8;">Próximo Marco Supremo (2.5x Diamantes): <strong>Nível ${Math.ceil(boss.level / 5) * 5}</strong></div>`,
+    boss.hasAbyssDrain
+      ? `<div style="font-size:10px;color:#7dd3fc;"><strong>Dreno Abissal (Nv.10+):</strong> ataques do chefe curam 8% do dano causado</div>`
+      : '',
+  ].filter(Boolean).join('');
 
   screenEl.innerHTML = `
     <div class="screen-pad">
       <div class="section-title">
         <h2>${ICONS.boss} Underworld Boss</h2>
-        <span style="font-size:12px;color:#fb7185;font-weight:800;">Derrotas: ${boss.kills}</span>
+        <span style="font-size:12px;color:#38bdf8;font-weight:800;">Derrotas: ${boss.kills}</span>
       </div>
 
-      <div style="background:linear-gradient(180deg,rgba(127,29,29,0.42) 0%,rgba(9,13,22,0.96) 100%);border:2px solid #e11d48;border-radius:18px;overflow:hidden;box-shadow:0 0 24px rgba(225,29,72,0.28);">
+      <div style="background:linear-gradient(180deg,rgba(14,116,144,0.40) 0%,rgba(15,23,42,0.96) 100%);border:2px solid ${boss.isMilestone ? '#facc15' : '#22d3ee'};border-radius:18px;overflow:hidden;box-shadow:0 0 26px ${boss.isMilestone ? 'rgba(250,204,21,0.35)' : 'rgba(34,211,238,0.28)'};">
         <div style="position:relative;aspect-ratio:16/11;overflow:hidden;background:#020617;">
           <img src="${bossImg}" alt="${boss.name}" style="width:100%;height:100%;object-fit:cover;object-position:50% 25%;" />
-          <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(2,6,23,0.1) 35%,rgba(9,13,22,0.95) 100%);"></div>
-          <div style="position:absolute;top:10px;left:10px;display:flex;gap:6px;align-items:center;">
-            <span style="background:#e11d48;color:#fff;font-size:11px;font-weight:900;padding:3px 9px;border-radius:99px;">NÍVEL ${boss.level}</span>
+          <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(2,6,23,0.1) 35%,rgba(15,23,42,0.96) 100%);"></div>
+          <div style="position:absolute;top:10px;left:10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+            <span style="background:linear-gradient(135deg,#0284c7,#4f46e5);color:#fff;font-size:11px;font-weight:900;padding:3px 9px;border-radius:99px;">NÍVEL ${boss.level}</span>
             <span style="background:rgba(15,23,42,0.88);border:1px solid ${el.color};color:${el.color};font-size:11px;font-weight:800;padding:3px 9px;border-radius:99px;">${elIcon(boss.element)} ${el.name}</span>
+            ${boss.isMilestone ? `<span style="background:linear-gradient(135deg,#eab308,#f97316);color:#0f172a;font-size:10px;font-weight:900;padding:3px 9px;border-radius:99px;">MARCO 2.5x DIAMANTES</span>` : ''}
           </div>
           <div style="position:absolute;bottom:10px;left:12px;right:12px;">
             <div style="font-size:18px;font-weight:900;color:#fff;text-shadow:0 2px 8px #000;">${boss.name}</div>
-            <div style="font-size:11px;color:#fda4af;font-style:italic;margin-top:2px;">"${boss.adaptation}"</div>
+            <div style="font-size:11px;color:#7dd3fc;font-style:italic;margin-top:2px;">"${boss.adaptation}"</div>
           </div>
         </div>
 
         <div style="padding:12px;">
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px;">
-            <div style="background:#0f172a;border:1px solid #334155;border-radius:10px;padding:8px;text-align:center;">
+            <div style="background:#0f172a;border:1px solid rgba(56,189,248,0.35);border-radius:10px;padding:8px;text-align:center;">
               <div style="font-size:10px;color:#94a3b8;font-weight:700;">HP DO CHEFE</div>
-              <div style="font-size:15px;font-weight:900;color:#fb7185;">${fmt(boss.hp)}</div>
+              <div style="font-size:15px;font-weight:900;color:#38bdf8;">${fmt(boss.hp)}</div>
             </div>
-            <div style="background:#0f172a;border:1px solid #334155;border-radius:10px;padding:8px;text-align:center;">
+            <div style="background:#0f172a;border:1px solid rgba(129,140,248,0.35);border-radius:10px;padding:8px;text-align:center;">
               <div style="font-size:10px;color:#94a3b8;font-weight:700;">ATAQUE DO CHEFE</div>
-              <div style="font-size:15px;font-weight:900;color:#fb923c;">${fmt(boss.atk)}</div>
+              <div style="font-size:15px;font-weight:900;color:#a5b4fc;">${fmt(boss.atk)}</div>
             </div>
           </div>
 
+          <div style="background:#0f172a;border:1px solid rgba(56,189,248,0.28);border-radius:12px;padding:10px;margin-bottom:10px;display:flex;flex-direction:column;gap:4px;">
+            <div style="font-size:11px;font-weight:900;color:#7dd3fc;margin-bottom:2px;">Mecânicas do Abismo</div>
+            ${mechanicsHtml}
+          </div>
+
           <div style="background:#0f172a;border:1px solid #334155;border-radius:12px;padding:10px;margin-bottom:12px;">
-            <div style="font-size:11px;font-weight:800;color:#fde047;margin-bottom:6px;">🎁 Recompensas por Vitória (Nv. ${boss.level})</div>
+            <div style="font-size:11px;font-weight:800;color:#fde047;margin-bottom:6px;">Recompensas por Vitória (Nv. ${boss.level})</div>
             <div style="display:flex;flex-wrap:wrap;gap:10px;font-size:12px;font-weight:800;">
               <span style="color:#facc15;">${ICONS.energy} +${boss.rewardEnergy} Energia</span>
               <span style="color:#4ade80;">${ICONS.gold} +${fmt(boss.rewardGold)}G</span>
@@ -1738,13 +1759,13 @@ function renderUnderworld() {
             </div>
           </div>
 
-          <button class="btn btn-danger" id="btn-fight-underworld" style="width:100%;padding:12px;font-size:14px;">
-            Desafiar Chefe (${boss.energyCost} ${ICONS.energy})
+          <button class="btn btn-primary" id="btn-fight-underworld" style="width:100%;padding:12px;font-size:14px;">
+            Desafiar Vaelor (${boss.energyCost} ${ICONS.energy})
           </button>
 
           <div style="margin-top:10px;font-size:11px;color:#94a3b8;text-align:center;line-height:1.45;">
-            A cada derrota, Malakor aprende com seu time, renasce mais forte e adapta seu elemento.<br/>
-            <strong style="color:#e9d5ff;">Progresso mantido após Renascimento!</strong>
+            A cada vitória, Vaelor desperta mais forte e adapta seu elemento.<br/>
+            <strong style="color:#7dd3fc;">Progresso mantido após Renascimento!</strong>
             ${dmgBonusPct > 0 ? `<br/><span style="color:#4ade80;font-weight:800;">Buff de Renascimento ativo: +${dmgBonusPct}% Dano!</span>` : ''}
           </div>
         </div>
@@ -1774,6 +1795,9 @@ function startAutoBattle(stageId, isUnderworld = false) {
       atk: ub.atk,
       energyCost: ub.energyCost,
       isUnderworld: true,
+      isMilestone: ub.isMilestone,
+      hasAbyssDrain: ub.hasAbyssDrain,
+      elementRiftBonus: ub.elementRiftBonus || 0.25,
     };
   } else {
     const rawStage = STAGES.find(s => s.id === stageId);
@@ -1813,6 +1837,7 @@ function startAutoBattle(stageId, isUnderworld = false) {
       skillStolen: false,
       silenceImmune: Boolean(base.silenceImmune),
       silencedTurns: 0,
+      permanentSilence: false,
       img: base.img,
       rarity: base.rarity,
       atk: stats.atk,
@@ -1844,9 +1869,18 @@ function startAutoBattle(stageId, isUnderworld = false) {
     stolenSkill: null,
     bossAbility: stage.bossAbility || null,
     chapter: stage.chapter || 1,
+    isUnderworld: Boolean(stage.isUnderworld),
+    isMilestone: Boolean(stage.isMilestone),
+    hasAbyssDrain: Boolean(stage.hasAbyssDrain),
+    elementRiftBonus: stage.elementRiftBonus || 0,
+    enraged: false,
+    enrageMult: 1.0,
+    cursedAllyName: null,
   };
 
-  // Underworld Boss Mechanic: Malakor steals 1 skill from a random heroine for the entire battle!
+  // Underworld Boss Mechanics:
+  // 1) Vaelor steals 1 skill from a random heroine for the entire battle
+  // 2) 1% chance per duel to permanently silence 1 hero for the entire fight (Maldição do Abismo)
   if (stage.isUnderworld && allies.length > 0) {
     const victim = allies[Math.floor(Math.random() * allies.length)];
     victim.skillStolen = true;
@@ -1857,6 +1891,15 @@ function startAutoBattle(stageId, isUnderworld = false) {
       mult: victim.skillMult <= 0 ? 0 : Math.min(1.45, Math.max(1.1, Number((victim.skillMult * 0.85).toFixed(2)))),
       effects: victim.skillEffects || [],
     };
+    if (Math.random() < 0.01) {
+      const eligible = allies.filter(a => !a.silenceImmune);
+      const pool = eligible.length > 0 ? eligible : [];
+      if (pool.length > 0) {
+        const cursed = pool[Math.floor(Math.random() * pool.length)];
+        cursed.permanentSilence = true;
+        enemy.cursedAllyName = cursed.name;
+      }
+    }
   }
 
   battleActive = true;
@@ -1867,7 +1910,10 @@ function startAutoBattle(stageId, isUnderworld = false) {
       const pct = Math.max(0, Math.round((a.hp / a.maxHp) * 100));
       return `
         <div class="ally-fighter ${a.hp <= 0 ? 'ko' : ''}" id="ally-${i}" style="position:relative;">
-          ${a.skillStolen ? `<div style="position:absolute;top:-6px;left:50%;transform:translateX(-50%);z-index:3;background:#e11d48;color:#fff;font-size:8px;font-weight:900;padding:1px 5px;border-radius:99px;white-space:nowrap;box-shadow:0 2px 6px rgba(225,29,72,0.7);">SKILL ROUBADA</div>` : ''}
+          ${a.permanentSilence
+            ? `<div class="perm-silence-badge">SILÊNCIO ETERNO</div>`
+            : (a.skillStolen ? `<div style="position:absolute;top:-6px;left:50%;transform:translateX(-50%);z-index:3;background:#e11d48;color:#fff;font-size:8px;font-weight:900;padding:1px 5px;border-radius:99px;white-space:nowrap;box-shadow:0 2px 6px rgba(225,29,72,0.7);">SKILL ROUBADA</div>` : '')
+          }
           <div class="silence-badge" style="display:none;">SILENCIADO</div>
           <div class="rarity-${a.rarity}" style="border-radius:11px;padding:2px;${a.skillStolen ? 'box-shadow:0 0 12px rgba(225,29,72,0.8);' : ''}">
             <div class="img-clip square"><img class="face-focus" src="${a.img}" alt="${a.name}" style="${faceStyle(CHAR_MAP[a.id], 1.42)}" /></div>
@@ -1923,8 +1969,10 @@ function startAutoBattle(stageId, isUnderworld = false) {
       </div>
     `, false);
 
-    if (enemy.stolenSkill) {
-      showToast(`Malakor roubou "${enemy.stolenSkill.name}" de ${enemy.stolenSkill.fromName}!`, 'error');
+    if (enemy.cursedAllyName) {
+      showToast(`MALDIÇÃO DO ABISMO (1%)! ${enemy.cursedAllyName} foi silenciado pelo duelo inteiro!`, 'error');
+    } else if (enemy.stolenSkill) {
+      showToast(`Vaelor roubou "${enemy.stolenSkill.name}" de ${enemy.stolenSkill.fromName}!`, 'error');
     }
 
     document.getElementById('btn-speed').onclick = () => {
@@ -1993,6 +2041,7 @@ function startAutoBattle(stageId, isUnderworld = false) {
     const pillsEl = document.getElementById('enemy-status-pills');
     if (pillsEl) {
       const pills = [];
+      if (enemy.enraged) pills.push(`<span class="status-pill" style="color:#fb7185;border-color:#e11d48;">FÚRIA +20% ATK</span>`);
       if (enemy.shield > 0) pills.push(`<span class="status-pill" style="color:#38bdf8;">🛡️ ${fmt(enemy.shield)}</span>`);
       if (enemy.defBreakTurns > 0) pills.push(`<span class="status-pill" style="color:#c084fc;">💔 -DEF (${enemy.defBreakTurns}t)</span>`);
       if (enemy.dotTurns > 0) pills.push(`<span class="status-pill" style="color:#fb923c;">🔥 DoT (${enemy.dotTurns}t)</span>`);
@@ -2051,9 +2100,10 @@ function startAutoBattle(stageId, isUnderworld = false) {
       const elColor = ELEMENTS[ally.element].color;
       ally.turns += 1;
       const cd = ally.skillCooldown || 2;
+      const isPermSilenced = Boolean(ally.permanentSilence);
       const wasSilenced = ally.silencedTurns > 0;
       if (wasSilenced) ally.silencedTurns -= 1;
-      const isSkillTurn = !ally.skillStolen && !wasSilenced && ((ally.turns - 1) % cd === 0);
+      const isSkillTurn = !ally.skillStolen && !isPermSilenced && !wasSilenced && ((ally.turns - 1) % cd === 0);
       const activeMult = isSkillTurn ? ally.skillMult : 1.0;
       const isTacticalNoDmg = isSkillTurn && activeMult <= 0;
       const effects = isSkillTurn ? (ally.skillEffects || []) : [];
@@ -2076,12 +2126,13 @@ function startAutoBattle(stageId, isUnderworld = false) {
       }
       const defBreakMult = 1 + (enemy.defBreakTurns > 0 ? enemy.defBreakPct : 0);
       const prestigeMult = getPrestigeDamageMult(state);
+      const riftMult = (enemy.isUnderworld && mult > 1 && enemy.elementRiftBonus > 0) ? (1 + enemy.elementRiftBonus) : 1.0;
       const critChance = 0.16 + extraCrit;
       const isCrit = !isTacticalNoDmg && Math.random() < critChance;
       const variance = 0.92 + Math.random() * 0.16;
       const rawAllyDmg = isTacticalNoDmg
         ? 0
-        : Math.max(1, Math.round(ally.atk * prestigeMult * atkBuffMult * activeMult * mult * executeMult * defBreakMult * (isCrit ? 1.5 : 1) * variance));
+        : Math.max(1, Math.round(ally.atk * prestigeMult * atkBuffMult * activeMult * mult * riftMult * executeMult * defBreakMult * (isCrit ? 1.5 : 1) * variance));
       let bossShieldAbsorbed = 0;
       if (rawAllyDmg > 0 && enemy.shield > 0) {
         bossShieldAbsorbed = Math.min(enemy.shield, rawAllyDmg);
@@ -2089,6 +2140,17 @@ function startAutoBattle(stageId, isUnderworld = false) {
       }
       const dmg = Math.max(0, rawAllyDmg - bossShieldAbsorbed);
       if (dmg > 0) enemy.hp = Math.max(0, enemy.hp - dmg);
+
+      // Underworld Boss Phase 2: Enrage below 50% HP (+20% ATK)
+      let justEnraged = false;
+      if (enemy.isUnderworld && !enemy.enraged && enemy.hp > 0 && (enemy.hp / enemy.maxHp) <= 0.50) {
+        enemy.enraged = true;
+        enemy.enrageMult = 1.20;
+        justEnraged = true;
+        document.getElementById('arena-box')?.classList.add('enraged');
+        triggerArenaShake();
+        showToast('FÚRIA DO SUBMUNDO! Vaelor despertou +20% ATK!', 'error');
+      }
 
       const updateAllyBar = (a, aIdx, flashHeal = false) => {
         const cardEl = document.getElementById(`ally-${aIdx}`);
@@ -2275,8 +2337,12 @@ function startAutoBattle(stageId, isUnderworld = false) {
         } else {
           const moveTxt = isSkillTurn
             ? `usou <strong style="color:${elColor};">${ally.skill}</strong>`
-            : (wasSilenced ? `atacou <span style="color:#6ee7b7;">(Silenciado)</span>` : `atacou`);
-          logEl.innerHTML = `<strong>${ally.name}</strong> ${moveTxt} e causou <strong style="color:${elColor};font-size:13px;">${fmt(dmg)}</strong>!${healText} ${label ? `<span style="color:#4ade80;margin-left:4px;">${label}</span>` : ''}`;
+            : (isPermSilenced
+              ? `atacou <span style="color:#fda4af;">(Silêncio Eterno)</span>`
+              : (wasSilenced ? `atacou <span style="color:#6ee7b7;">(Silenciado)</span>` : `atacou`));
+          const riftTag = riftMult > 1 ? ` <span style="color:#fde047;font-weight:800;">(Fenda +25%)</span>` : '';
+          const furyTag = justEnraged ? ` <strong style="color:#fb7185;">FÚRIA DO SUBMUNDO (+20% ATK)!</strong>` : '';
+          logEl.innerHTML = `<strong>${ally.name}</strong> ${moveTxt} e causou <strong style="color:${elColor};font-size:13px;">${fmt(dmg)}</strong>!${healText}${riftTag} ${label ? `<span style="color:#4ade80;margin-left:4px;">${label}</span>` : ''}${furyTag}`;
         }
       }
     } else {
@@ -2289,7 +2355,7 @@ function startAutoBattle(stageId, isUnderworld = false) {
       const useStolen = Boolean(enemy.stolenSkill && enemy.turns % 2 === 1);
       const stolenMult = useStolen ? enemy.stolenSkill.mult : 1.0;
       const bossNoDmg = useStolen && stolenMult <= 0;
-      const bossAtkMult = 1 + (enemy.atkBuffTurns > 0 ? enemy.atkBuffPct : 0);
+      const bossAtkMult = (1 + (enemy.atkBuffTurns > 0 ? enemy.atkBuffPct : 0)) * (enemy.enrageMult || 1.0);
 
       let bossCritBonus = 0;
       let bossExecMult = 1.0;
@@ -2346,6 +2412,39 @@ function startAutoBattle(stageId, isUnderworld = false) {
       if (enemy.atkBuffTurns > 0) {
         enemy.atkBuffTurns -= 1;
         if (enemy.atkBuffTurns === 0) enemy.atkBuffPct = 0;
+      }
+
+      // Underworld Boss: Dreno Abissal (Lv.10+ heals 8% of damage dealt)
+      if (enemy.isUnderworld && enemy.hasAbyssDrain && dmg > 0 && enemy.hp > 0) {
+        const drainHeal = Math.max(1, Math.round(dmg * 0.08));
+        enemy.hp = Math.min(enemy.maxHp, enemy.hp + drainHeal);
+        if (enemyHpFill) enemyHpFill.style.width = `${Math.max(0, Math.round((enemy.hp / enemy.maxHp) * 100))}%`;
+        if (enemyHpText) enemyHpText.textContent = `${fmt(enemy.hp)} / ${fmt(enemy.maxHp)}`;
+        bossFxNotes.push(`Dreno Abissal +${fmt(drainHeal)} HP`);
+      }
+
+      // Underworld Boss Milestone (Lv.5, 10, 15...): Onda do Abismo AoE every 3 enemy turns
+      const useMilestoneAoe = Boolean(enemy.isUnderworld && enemy.isMilestone && (enemy.turns % 3 === 1));
+      if (useMilestoneAoe) {
+        const aoeDmg = Math.max(12, Math.round(enemy.atk * 0.26 * (enemy.enrageMult || 1.0)));
+        allies.forEach((al, idx) => {
+          if (al.hp <= 0 || idx === targetIndex) return;
+          let abs = 0;
+          if (al.shield > 0) {
+            abs = Math.min(al.shield, aoeDmg);
+            al.shield -= abs;
+          }
+          const real = Math.max(0, aoeDmg - abs);
+          al.hp = Math.max(0, al.hp - real);
+          const el = document.getElementById(`ally-${idx}`);
+          if (el) {
+            const fill = el.querySelector('.hp-bar-fill');
+            if (fill) fill.style.width = `${Math.max(0, Math.round((al.hp / al.maxHp) * 100))}%`;
+            if (al.hp <= 0) el.classList.add('ko');
+          }
+        });
+        bossFxNotes.push('Onda do Abismo (área!)');
+        triggerArenaShake();
       }
 
       // Chapter 2 Boss Abilities (triggers every N enemy turns)
@@ -2812,7 +2911,7 @@ function renderAccount() {
             Salvar na Nuvem
           </button>
           <button class="btn btn-ghost btn-sm" id="btn-cloud-pull" style="flex:1;" ${configured ? '' : 'disabled'}>
-            Sincronizar da Nuvem
+            Baixar da Nuvem
           </button>
         </div>
       </div>
@@ -2894,11 +2993,13 @@ function renderAccount() {
   document.getElementById('btn-cloud-push').onclick = async () => {
     sfx.click();
     const res = await pushCloudSave(state, () => { if (currentTab === 'account') renderAccount(); });
-    if (res.ok) {
+    if (res.ok && !res.throttled) {
       saveState(state, true);
       showToast(`Progresso salvo na nuvem (Rev. #${state.cloudRevision})!`, 'success');
+    } else if (res.throttled || res.queued) {
+      showToast('Enviando progresso para a nuvem, aguarde 1 segundo...', 'info');
     } else if (res.conflict) {
-      showToast('Esta conta foi atualizada em outro dispositivo! Clique em Sincronizar da Nuvem.', 'error');
+      showToast('Esta conta foi atualizada em outro dispositivo! Clique em Baixar da Nuvem.', 'error');
     } else {
       showToast(res.error || 'Falha ao salvar na nuvem.', 'error');
     }
@@ -2906,6 +3007,7 @@ function renderAccount() {
   };
 
   document.getElementById('btn-cloud-pull').onclick = async () => {
+    if (!confirm('Baixar o save da nuvem para este dispositivo? Se você fez progresso local recente, clique primeiro em "Salvar na Nuvem".')) return;
     sfx.click();
     const res = await syncCloudByToken(state.sessionToken);
     if (res.ok && res.save_data) {
@@ -2914,16 +3016,17 @@ function renderAccount() {
         sessionToken: res.session_token,
         transferCode: res.transfer_code,
         cloudRevision: res.revision,
+        lastCloudSavedAt: Date.now(),
       });
       saveState(state, true);
       updateHUD();
       sfx.victory();
-      showToast(`Progresso sincronizado da nuvem (Rev. #${state.cloudRevision})!`, 'success');
+      showToast(`Progresso baixado da nuvem (Rev. #${state.cloudRevision})!`, 'success');
       renderAccount();
     } else if (res.not_found) {
       showToast('Nenhum save encontrado na nuvem ainda. Clique em Salvar na Nuvem!', 'error');
     } else {
-      showToast(res.error || 'Erro ao sincronizar.', 'error');
+      showToast(res.error || 'Erro ao baixar da nuvem.', 'error');
     }
   };
 
@@ -3192,12 +3295,13 @@ async function renderArena(forceReload = false) {
             </div>
           `;
         }).join('');
+        const oppArenaPower = getPvpTeamPower(opp.team_snapshot || [], opp.prestige_resets || 0);
         return `
           <div style="background:#0f172a;border:1.5px solid #334155;border-radius:14px;padding:11px 12px;margin-bottom:9px;">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
               <div>
                 <div style="font-size:14px;font-weight:900;color:#fff;">${escHtml(opp.player_name)}</div>
-                <div style="font-size:11px;color:#94a3b8;">MMR <strong style="color:#fde047;">${fmt(opp.mmr)}</strong> • Poder <strong style="color:#fb923c;">${fmt(opp.team_power)}</strong></div>
+                <div style="font-size:11px;color:#94a3b8;">MMR <strong style="color:#fde047;">${fmt(opp.mmr)}</strong> • Arena <strong style="color:#4ade80;">${fmt(oppArenaPower)}</strong> <span style="font-size:10px;opacity:0.75;">(Base ${fmt(opp.team_power)})</span></div>
               </div>
               <button class="btn btn-danger btn-sm" data-pvp-idx="${idx}" ${me.tickets_left > 0 ? '' : 'disabled'}>
                 Desafiar
@@ -3233,7 +3337,7 @@ async function renderArena(forceReload = false) {
                 ${escHtml(row.player_name)} ${row.is_me ? '<span style="font-size:10px;color:#38bdf8;">(Voce)</span>' : ''}
               </div>
               <div style="font-size:10px;color:#94a3b8;">
-                Poder ${fmt(row.team_power)} • Malakor Nv.${row.underworld_level} • ${row.wins}V/${row.losses}D
+                Poder ${fmt(row.team_power)} • Vaelor Nv.${row.underworld_level} • ${row.wins}V/${row.losses}D
               </div>
             </div>
             <div style="text-align:right;">
@@ -3294,6 +3398,9 @@ async function renderArena(forceReload = false) {
           <button class="btn ${me.pvp_opt_out ? 'btn-primary' : 'btn-ghost'} btn-sm" id="btn-toggle-pvp-optout">
             ${me.pvp_opt_out ? 'Permitir Duelos' : 'Recusar Duelos'}
           </button>
+        </div>
+        <div style="font-size:10px;color:#cbd5e1;background:rgba(56,189,248,0.1);border:1px solid rgba(56,189,248,0.3);border-radius:9px;padding:6px 9px;margin-top:8px;line-height:1.4;">
+          <strong style="color:#7dd3fc;">Balanceamento PvP:</strong> poder comprimido por curva suave e Renascimento limitado a +25% na Arena (seu Poder Arena: <strong style="color:#4ade80;">${fmt(getPvpTeamPower(buildTeamSnapshot(state), state.prestigeResets || 0))}</strong>).
         </div>
       </div>
 
@@ -3393,7 +3500,7 @@ function startPvpBattle(opponent) {
   const buildUnit = (id, level, awake, prestigeResets) => {
     const base = CHAR_MAP[id];
     if (!base) return null;
-    const stats = getCharStats(id, { level: level || 1, awake: awake || 0 });
+    const stats = getPvpCharStats(id, { level: level || 1, awake: awake || 0 });
     return {
       id,
       name: base.name,
@@ -3402,13 +3509,13 @@ function startPvpBattle(opponent) {
       skillMult: base.skillMult ?? 1.4,
       skillCooldown: getCharCooldown(base),
       skillEffects: Array.isArray(base.skillEffects) ? base.skillEffects : [],
-      img: base.img,
+      img: resolveAsset(base.img),
       rarity: base.rarity,
       atk: stats.atk,
       def: stats.def,
       maxHp: stats.hp,
       hp: stats.hp,
-      prestigeMult: 1 + (prestigeResets || 0) * 0.25,
+      prestigeMult: getPvpPrestigeMult(prestigeResets),
       shield: 0,
       atkBuffPct: 0,
       atkBuffTurns: 0,
@@ -3818,7 +3925,7 @@ async function bootApp() {
   const fillEl = document.getElementById('boot-bar-fill');
   const pctEl = document.getElementById('boot-pct');
 
-  await loadAssetBundle('assets/bundle.pak?v=84', pct => {
+  await loadAssetBundle('assets/bundle.pak?v=88', pct => {
     if (fillEl) fillEl.style.width = `${pct}%`;
     if (pctEl) pctEl.textContent = `Carregando recursos... ${pct}%`;
   });
@@ -3826,17 +3933,37 @@ async function bootApp() {
   hydrateGameAssets(CHARACTERS, STAGES);
   initAmbientVfx('ambient-vfx');
 
-  // Auto-sync from cloud on startup if configured (pulls newer revision from other device!)
+  // Flush any pending cloud save immediately when switching apps or closing the tab
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushCloudSave(state);
+  });
+  window.addEventListener('pagehide', () => flushCloudSave(state));
+
+  // Auto-sync from cloud on startup if configured (never wipe newer unsaved local progress!)
   if (isCloudConfigured() && state.sessionToken) {
     const syncRes = await syncCloudByToken(state.sessionToken);
-    if (syncRes.ok && syncRes.save_data && (syncRes.revision || 0) > (state.cloudRevision || 0)) {
-      state = sanitizeLoadedState({
-        ...syncRes.save_data,
-        sessionToken: syncRes.session_token,
-        transferCode: syncRes.transfer_code,
-        cloudRevision: syncRes.revision,
-      });
-      saveState(state, true);
+    if (syncRes.ok && syncRes.save_data) {
+      const cloudRev = syncRes.revision || 0;
+      const localRev = state.cloudRevision || 0;
+      const cloudTime = syncRes.updated_at ? Date.parse(syncRes.updated_at) : 0;
+      const localUnsavedNewer = (state.localUpdatedAt || 0) > (state.lastCloudSavedAt || 0)
+        && (state.localUpdatedAt || 0) > (cloudTime + 2000);
+      if (cloudRev > localRev && !localUnsavedNewer) {
+        state = sanitizeLoadedState({
+          ...syncRes.save_data,
+          sessionToken: syncRes.session_token,
+          transferCode: syncRes.transfer_code,
+          cloudRevision: cloudRev,
+          lastCloudSavedAt: Date.now(),
+        });
+        saveState(state, true);
+      } else if (localUnsavedNewer) {
+        state.cloudRevision = Math.max(localRev, cloudRev);
+        await pushCloudSave(state);
+      }
+    } else if (syncRes.not_found) {
+      // First time backing up this account to the cloud
+      await pushCloudSave(state);
     }
   }
 

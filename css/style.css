@@ -2048,8 +2048,8 @@ h1, h2, h3, .featured-name, .art-lightbox-caption h3, .gacha-hero-banner h3 {
 }
 
 @keyframes cardReveal {
-  from { transform: scale(0.6) rotateY(70deg); opacity: 0; }
-  to { transform: scale(1) rotateY(0); opacity: 1; }
+  from { transform: scale(0.82) translateY(8px); opacity: 0; }
+  to   { transform: scale(1) translateY(0); opacity: 1; }
 }
 
 .summon-card-inner {
@@ -2062,7 +2062,7 @@ h1, h2, h3, .featured-name, .art-lightbox-caption h3, .gacha-hero-banner h3 {
 
 .summon-card-inner img {
   width: 100%;
-  aspect-ratio: 1;
+  height: 100%;
   object-fit: cover;
   display: block;
 }
@@ -2611,4 +2611,35 @@ h1, h2, h3, .featured-name, .art-lightbox-caption h3, .gacha-hero-banner h3 {
   border-radius: 99px;
   white-space: nowrap;
   box-shadow: 0 2px 8px rgba(16, 185, 129, 0.75);
+}
+
+/* ==========================================
+   UNDERWORLD BOSS ENRAGE & CURSE VISUALS
+   ========================================== */
+.arena-box.enraged {
+  border-color: #22d3ee;
+  box-shadow: 0 0 34px rgba(34, 211, 238, 0.55), inset 0 0 24px rgba(99, 102, 241, 0.30);
+  animation: enragePulse 1.6s ease-in-out infinite alternate;
+}
+
+@keyframes enragePulse {
+  from { box-shadow: 0 0 22px rgba(34, 211, 238, 0.42), inset 0 0 16px rgba(99, 102, 241, 0.20); }
+  to   { box-shadow: 0 0 42px rgba(56, 189, 248, 0.78), inset 0 0 28px rgba(129, 140, 248, 0.38); }
+}
+
+.perm-silence-badge {
+  position: absolute;
+  top: -6px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  background: linear-gradient(135deg, #1e1b4b, #0e7490);
+  border: 1px solid #22d3ee;
+  color: #e0f2fe;
+  font-size: 7.5px;
+  font-weight: 900;
+  padding: 1px 5px;
+  border-radius: 99px;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(34, 211, 238, 0.85);
 }

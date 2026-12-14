@@ -2,19 +2,19 @@
 // ANIME WARLORDS — UI & Screen Controller
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=90';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=91';
 import {
   loadState, saveState, resetSave, sanitizeLoadedState, sanitizePlayerName, buildTeamSnapshot, xpForNextLevel, tickEnergy,
   getCharStats, getPvpCharStats, getPvpPrestigeMult, getPvpTeamPower, getLevelUpCost, getMultiLevelUpCost, getMaxAffordableLevels, getTeamPower, getElementMultiplier,
-  performGacha, levelUpChar, awakenChar, awakenAllChars, toggleTeamMember,
+  performGacha, levelUpChar, LEVEL_TRANSFER_RATIO, getLevelTransferPreview, transferCharLevel, awakenChar, awakenAllChars, toggleTeamMember,
   COMBINE_REQUIRED, getCombinableCountByRarity, combineSelectedCards,
-  autoOptimizeTeam, runQuickQuest, claimDailyGift, completeStageVictory,
+  autoOptimizeTeam, runQuickQuest, claimDailyGift, completeStageVictory, quickFarmStage,
   ENERGY_REFILL_COSTS, getEnergyRefillInfo, refillEnergyWithGold,
   getBuildingUpgradeCost, getPendingBuildingIncome, collectBuildingIncome, upgradeBuilding,
   getAchievementState, countClaimableAchievements, claimAchievement,
   getPrestigeDamageMult, getPrestigeResetCost, getScaledStage, performPrestigeReset, getCharCooldown,
   getUnderworldBossState, completeUnderworldVictory
-} from './game.js?v=90';
+} from './game.js?v=91';
 import { sfx } from './sfx.js?v=33';
 import { ICONS, elIcon } from './icons.js?v=71';
 import { loadAssetBundle, hydrateGameAssets, resolveAsset } from './assets.js?v=33';
@@ -23,7 +23,7 @@ import {
   syncCloudByToken, rotateCloudCode, generateTransferCode,
   updateCloudTeamMeta, setCloudPlayerName, fetchArenaHub,
   arenaTicketAction, reportPvpResult, claimSeasonReward, setPvpOptOut
-} from './cloud.js?v=90';
+} from './cloud.js?v=91';
 import { initAmbientVfx, setVfxTheme } from './vfx.js?v=88';
 
 let state = loadState();
@@ -625,7 +625,7 @@ function renderGacha() {
       </div>
 
       <div class="banner-tabs">
-        <button class="banner-tab ${isGem ? 'active' : ''}" data-mode="gem">${ICONS.gem} Banner Estelar (4★ a 6★)</button>
+        <button class="banner-tab ${isGem ? 'active' : ''}" data-mode="gem">${ICONS.gem} Banner Estelar (1★ a 6★)</button>
         <button class="banner-tab ${!isGem ? 'active' : ''}" data-mode="gold">${ICONS.gem} Recrutamento Clássico (1★ a 4★)</button>
       </div>
 
@@ -634,7 +634,7 @@ function renderGacha() {
       <div class="gacha-hero-banner ${isGem ? '' : 'gold-mode'}">
         <div class="banner-tags-row">
           ${isGem
-            ? '<span class="banner-tag">SOMENTE 4★ A 6★</span><span class="banner-tag">5★/6★ EM 70 TIROS</span>'
+            ? '<span class="banner-tag">10x GARANTE 4★+</span><span class="banner-tag">5★/6★ EM 70 TIROS</span>'
             : '<span class="banner-tag">10x GARANTE 3★</span><span class="banner-tag">ÓTIMO PARA FUSÃO</span>'
           }
         </div>
@@ -914,13 +914,23 @@ function triggerSummon(mode, count) {
 // ==========================================
 let teamEditMode = false;
 let selectedTeamSlot = null;
+let sortCollectionBy = 'rarity'; // 'rarity' | 'power' | 'level'
 
 function renderCollection() {
-  // Owned characters first, then by rarity descending (6★ down to 1★), then power descending
+  // Owned characters first, then sorted by user's selected criteria (rarity, power, or level)
   const sorted = [...CHARACTERS].sort((a, b) => {
     const ownedA = state.owned[a.id] ? 1 : 0;
     const ownedB = state.owned[b.id] ? 1 : 0;
     if (ownedB !== ownedA) return ownedB - ownedA;
+    if (ownedA && ownedB) {
+      if (sortCollectionBy === 'power') {
+        const diff = getCharStats(b.id, state.owned[b.id]).power - getCharStats(a.id, state.owned[a.id]).power;
+        if (diff !== 0) return diff;
+      } else if (sortCollectionBy === 'level') {
+        const diff = (state.owned[b.id].level || 1) - (state.owned[a.id].level || 1);
+        if (diff !== 0) return diff;
+      }
+    }
     if (b.rarity !== a.rarity) return b.rarity - a.rarity;
     if (ownedA && ownedB) {
       return getCharStats(b.id, state.owned[b.id]).power - getCharStats(a.id, state.owned[a.id]).power;
@@ -1061,11 +1071,25 @@ function renderCollection() {
       <div class="filter-bar">
         <div class="filter-row">${elPillsHtml}</div>
         <div class="filter-row">${rarPillsHtml}</div>
+        <div class="filter-row" style="align-items:center;">
+          <span style="font-size:10px;color:#94a3b8;font-weight:800;margin-right:2px;">Ordenar:</span>
+          <button class="filter-pill ${sortCollectionBy === 'rarity' ? 'active' : ''}" data-sort-col="rarity">Raridade</button>
+          <button class="filter-pill ${sortCollectionBy === 'power' ? 'active' : ''}" data-sort-col="power">Poder</button>
+          <button class="filter-pill ${sortCollectionBy === 'level' ? 'active' : ''}" data-sort-col="level">Nível</button>
+        </div>
       </div>
 
       <div class="collection-grid">${cardsHtml}</div>
     </div>
   `;
+
+  screenEl.querySelectorAll('[data-sort-col]').forEach(btn => {
+    btn.onclick = () => {
+      sortCollectionBy = btn.dataset.sortCol;
+      sfx.click();
+      renderCollection();
+    };
+  });
 
   screenEl.querySelectorAll('[data-filter-el]').forEach(btn => {
     btn.onclick = () => {
@@ -1452,6 +1476,16 @@ function openCharModal(charId) {
         <div class="skill-quote-text">"${c.quote}"</div>
       </div>
 
+      ${c.mythicPassive ? `
+        <div style="background:linear-gradient(135deg,rgba(244,114,182,0.18),rgba(250,204,21,0.14),rgba(15,23,42,0.95));border:1.5px solid rgba(250,204,21,0.65);border-radius:14px;padding:10px 11px;margin:8px 0;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;gap:6px;">
+            <span style="font-size:10px;font-weight:900;letter-spacing:0.6px;color:#fde047;text-transform:uppercase;">Passiva Mítica 6★</span>
+            <span style="font-size:11px;font-weight:900;color:#f472b6;">${c.mythicPassive.name}</span>
+          </div>
+          <div style="font-size:11px;color:#f8fafc;line-height:1.45;">${c.mythicPassive.desc}</div>
+        </div>
+      ` : ''}
+
       <div class="char-stats-grid">
         <div class="stat-box"><span>${ICONS.sword} Ataque</span><strong>${fmt(stats.atk)}</strong></div>
         <div class="stat-box"><span>${ICONS.shield} Defesa</span><strong>${fmt(stats.def)}</strong></div>
@@ -1502,8 +1536,11 @@ function openCharModal(charId) {
         <button class="btn btn-ghost" id="btn-set-featured" ${isFeatured ? 'disabled' : ''}>
           ${isFeatured ? 'Em Destaque' : 'Destacar na Home'}
         </button>
-        <button class="btn btn-purple" id="btn-awaken" style="grid-column:1/-1;" ${canFuse ? '' : 'disabled'}>
+        <button class="btn btn-purple" id="btn-awaken" ${canFuse ? '' : 'disabled'}>
           Fundir Cópia (${entry.count >= 2 ? 'x1 disponível' : 'Precisa x2'})
+        </button>
+        <button class="btn btn-primary" id="btn-transfer-lv">
+          Herdar Nível (70%)
         </button>
       </div>
     </div>
@@ -1657,6 +1694,80 @@ function openCharModal(charId) {
       openCharModal(charId);
     }
   };
+
+  document.getElementById('btn-transfer-lv').onclick = () => {
+    sfx.click();
+    openLevelTransferModal(charId);
+  };
+}
+
+function openLevelTransferModal(targetCharId) {
+  const target = CHAR_MAP[targetCharId];
+  const targetEntry = state.owned[targetCharId];
+  if (!target || !targetEntry) return;
+
+  const donors = Object.entries(state.owned || {})
+    .filter(([id, e]) => id !== targetCharId && CHAR_MAP[id] && (e.level || 1) > 1)
+    .map(([id, e]) => ({ id, c: CHAR_MAP[id], entry: e, prev: getLevelTransferPreview(state, id, targetCharId) }))
+    .filter(item => item.prev && item.prev.ok)
+    .sort((a, b) => (b.entry.level || 1) - (a.entry.level || 1));
+
+  const pct = Math.round(LEVEL_TRANSFER_RATIO * 100);
+  const donorsHtml = donors.length === 0
+    ? `<div style="padding:20px 10px;text-align:center;color:#94a3b8;font-size:12px;line-height:1.5;">
+         Nenhum personagem disponível com nível alto suficiente para elevar <strong>${target.name}</strong> (Nv.${targetEntry.level}) com taxa de ${pct}%.
+       </div>`
+    : donors.map(({ id, c, entry, prev }) => `
+        <div style="display:flex;align-items:center;gap:9px;padding:9px 10px;border-radius:12px;background:#0f172a;border:1.5px solid #334155;margin-bottom:7px;">
+          <div class="col-card rarity-${c.rarity}" style="width:46px;height:46px;border-radius:9px;flex-shrink:0;">
+            <div class="img-clip"><img class="face-focus" src="${c.img}" alt="${c.name}" style="${faceStyle(c, 1.35)}" /></div>
+          </div>
+          <div style="flex:1;min-width:0;">
+            <div style="font-size:13px;font-weight:900;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${c.name} <span style="font-size:10px;color:#fde047;">${starsStr(c.rarity)}</span></div>
+            <div style="font-size:11px;color:#cbd5e1;">Doador: <strong>Nv.${prev.donorLv} → Nv.1</strong></div>
+            <div style="font-size:11px;color:#4ade80;font-weight:800;">${target.name}: Nv.${prev.targetLv} → Nv.${prev.inheritedLv} (+${prev.gained})</div>
+          </div>
+          <button class="btn ${prev.canAfford ? 'btn-gold' : 'btn-ghost'} btn-sm" data-donor-id="${id}" ${prev.canAfford ? '' : 'disabled'} style="white-space:nowrap;">
+            ${fmt(prev.cost)}G
+          </button>
+        </div>
+      `).join('');
+
+  openModal(`
+    <div class="modal-box" style="max-height:84vh;overflow-y:auto;">
+      <button class="modal-close" id="close-transfer">✕</button>
+      <h3 style="color:#fde047;margin-bottom:4px;">Herança de Nível (${pct}%)</h3>
+      <div style="font-size:11px;color:#cbd5e1;line-height:1.45;margin-bottom:10px;">
+        Transfira níveis de outro personagem para <strong style="color:#fff;">${target.name} (Nv.${targetEntry.level})</strong>.<br/>
+        A conversão aproveita <strong style="color:#38bdf8;">${pct}%</strong> dos níveis ganhos (não é 1:1) e o doador retorna ao <strong>Nível 1</strong> (mantendo fusões e cópias).
+      </div>
+      <div style="font-size:11px;color:#94a3b8;margin-bottom:8px;">Seu Ouro atual: <strong style="color:#fde047;">${fmt(state.gold)}G</strong></div>
+      <div>${donorsHtml}</div>
+      <button class="btn btn-ghost btn-sm" id="btn-back-char" style="width:100%;margin-top:6px;">Voltar para ${target.name}</button>
+    </div>
+  `);
+
+  document.getElementById('close-transfer').onclick = closeModal;
+  document.getElementById('btn-back-char').onclick = () => openCharModal(targetCharId);
+  modalRoot.querySelectorAll('[data-donor-id]').forEach(btn => {
+    btn.onclick = () => {
+      const donorId = btn.dataset.donorId;
+      const dName = CHAR_MAP[donorId]?.name || donorId;
+      const prev = getLevelTransferPreview(state, donorId, targetCharId);
+      if (!prev || !prev.ok) return;
+      if (!confirm(`Transferir nível de ${dName} (Nv.${prev.donorLv} → Nv.1) para ${target.name} (Nv.${prev.targetLv} → Nv.${prev.inheritedLv}) por ${fmt(prev.cost)}G?`)) return;
+      const res = transferCharLevel(state, donorId, targetCharId);
+      if (!res.ok) {
+        showToast(res.reason, 'error');
+        return;
+      }
+      sfx.victory();
+      showToast(`${res.targetName} herdou o Nível ${res.newLevel}! (${res.donorName} voltou ao Nv.1)`, 'success');
+      updateHUD();
+      renderScreen();
+      openCharModal(targetCharId);
+    };
+  });
 }
 
 // ==========================================
@@ -1730,10 +1841,22 @@ function renderBattle() {
             ${ICONS.gold} ${fmt(st.rewardGold)}G • ${ICONS.gem} ${st.rewardGems}${!cleared ? ` (+${st.firstClearGems} 1ª vez!)` : ''} • ${ICONS.energy}${st.energyCost}
           </div>
         </div>
-        <button class="btn ${st.isBoss ? 'btn-danger' : 'btn-primary'} btn-sm"
-          data-stage-id="${st.id}" ${unlocked ? '' : 'disabled'}>
-          ${unlocked ? 'Lutar' : '🔒'}
-        </button>
+        <div style="display:flex;flex-direction:column;gap:4px;align-items:stretch;min-width:68px;">
+          <button class="btn ${st.isBoss ? 'btn-danger' : 'btn-primary'} btn-sm"
+            data-stage-id="${st.id}" ${unlocked ? '' : 'disabled'}>
+            ${unlocked ? 'Lutar' : '🔒'}
+          </button>
+          ${cleared ? `
+            <div style="display:flex;gap:3px;">
+              <button class="btn btn-gold btn-sm" data-qfarm-id="${st.id}" data-qfarm-n="5"
+                title="Farm Rápido 5x (${st.energyCost * 5} Energia)"
+                style="flex:1;padding:3px 4px;font-size:10px;">5x</button>
+              <button class="btn btn-purple btn-sm" data-qfarm-id="${st.id}" data-qfarm-n="10"
+                title="Farm Rápido 10x (${st.energyCost * 10} Energia)"
+                style="flex:1;padding:3px 4px;font-size:10px;">10x</button>
+            </div>
+          ` : ''}
+        </div>
       </div>
     `;
   }).join('');
@@ -1782,6 +1905,28 @@ function renderBattle() {
 
   screenEl.querySelectorAll('[data-stage-id]').forEach(btn => {
     btn.onclick = () => startAutoBattle(Number(btn.dataset.stageId), false);
+  });
+
+  screenEl.querySelectorAll('[data-qfarm-id]').forEach(btn => {
+    btn.onclick = () => {
+      const stId = Number(btn.dataset.qfarmId);
+      const times = Number(btn.dataset.qfarmN) || 5;
+      const res = quickFarmStage(state, stId, times);
+      if (!res.ok) {
+        if (res.needEnergy) openEnergyRefillModal(res.reason);
+        else showToast(res.reason, 'error');
+        return;
+      }
+      sfx.victory();
+      updateHUD();
+      renderBattle();
+      showToast(
+        res.leveledUp
+          ? `Farm ${res.times}x (${res.stageCode}): Nível ${state.level}! +${fmt(res.goldEarned)}G, +${fmt(res.gemsEarned)} Diamantes e Energia cheia!`
+          : `Farm ${res.times}x (${res.stageCode}): +${fmt(res.goldEarned)}G, +${fmt(res.gemsEarned)} Diamantes e +${fmt(res.xpEarned)} XP!`,
+        'success'
+      );
+    };
   });
 }
 
@@ -1980,6 +2125,8 @@ function startAutoBattle(stageId, isUnderworld = false) {
       skillHealRatio: base.skillHealRatio || 0,
       skillRevivePct: base.skillRevivePct || 0,
       skillEffects: Array.isArray(base.skillEffects) ? base.skillEffects : [],
+      mythicPassive: base.mythicPassive || null,
+      flameStacks: 0,
       skillStolen: false,
       silenceImmune: Boolean(base.silenceImmune),
       silencedTurns: 0,
@@ -2022,7 +2169,13 @@ function startAutoBattle(stageId, isUnderworld = false) {
     enraged: false,
     enrageMult: 1.0,
     cursedAllyName: null,
+    antiHealTurns: 0,
   };
+
+  // Britta 6★ Mythic Passive (Espírito da Colina): starts battle with 15% HP team shield!
+  if (allies.some(a => a.mythicPassive?.id === 'hill_fortress')) {
+    allies.forEach(a => { a.shield = Math.max(a.shield, Math.round(a.maxHp * 0.15)); });
+  }
 
   // Underworld Boss Mechanics:
   // 1) Vaelor steals 1 skill from a random heroine for the entire battle
@@ -2132,6 +2285,7 @@ function startAutoBattle(stageId, isUnderworld = false) {
   }
 
   renderArena();
+  updateStatusVisuals();
 
   function spawnFloatingDmg(text, color = '#fde047', isBig = false) {
     const zone = document.getElementById('enemy-zone');
@@ -2270,6 +2424,17 @@ function startAutoBattle(stageId, isUnderworld = false) {
         ally.atkBuffTurns -= 1;
         if (ally.atkBuffTurns === 0) ally.atkBuffPct = 0;
       }
+      // 6★ Mythic Passives (Offensive Auras & Personal Scaling)
+      const hikariAuraMult = allies.some(a => a.hp > 0 && a.mythicPassive?.id === 'team_atk_aura') ? 1.15 : 1.0;
+      let kaelStackMult = 1.0;
+      if (ally.mythicPassive?.id === 'immortal_flame') {
+        if (enemy.dotTurns > 0 && (ally.flameStacks || 0) < 5) ally.flameStacks = (ally.flameStacks || 0) + 1;
+        kaelStackMult = 1 + (ally.flameStacks || 0) * 0.08;
+      }
+      const raikaPierceMult = ally.mythicPassive?.id === 'void_double_strike' ? 1.15 : 1.0;
+      const danteHighHpMult = (ally.mythicPassive?.id === 'eclipse_wound' && (enemy.hp / enemy.maxHp) > 0.50) ? 1.20 : 1.0;
+      const critDmgMult = ally.mythicPassive?.id === 'immortal_flame' ? 2.0 : 1.5;
+
       const defBreakMult = 1 + (enemy.defBreakTurns > 0 ? enemy.defBreakPct : 0);
       const prestigeMult = getPrestigeDamageMult(state);
       const riftMult = (enemy.isUnderworld && mult > 1 && enemy.elementRiftBonus > 0) ? (1 + enemy.elementRiftBonus) : 1.0;
@@ -2278,14 +2443,26 @@ function startAutoBattle(stageId, isUnderworld = false) {
       const variance = 0.92 + Math.random() * 0.16;
       const rawAllyDmg = isTacticalNoDmg
         ? 0
-        : Math.max(1, Math.round(ally.atk * prestigeMult * atkBuffMult * activeMult * mult * riftMult * executeMult * defBreakMult * (isCrit ? 1.5 : 1) * variance));
+        : Math.max(1, Math.round(ally.atk * prestigeMult * atkBuffMult * hikariAuraMult * kaelStackMult * raikaPierceMult * danteHighHpMult * activeMult * mult * riftMult * executeMult * defBreakMult * (isCrit ? critDmgMult : 1) * variance));
       let bossShieldAbsorbed = 0;
       if (rawAllyDmg > 0 && enemy.shield > 0) {
         bossShieldAbsorbed = Math.min(enemy.shield, rawAllyDmg);
         enemy.shield -= bossShieldAbsorbed;
       }
-      const dmg = Math.max(0, rawAllyDmg - bossShieldAbsorbed);
+      let dmg = Math.max(0, rawAllyDmg - bossShieldAbsorbed);
       if (dmg > 0) enemy.hp = Math.max(0, enemy.hp - dmg);
+
+      // Dante 6★ Mythic Passive: applies 50% Anti-Heal wound for 2 turns
+      if (!isTacticalNoDmg && ally.mythicPassive?.id === 'eclipse_wound' && enemy.hp > 0) {
+        enemy.antiHealTurns = 2;
+      }
+      // Raika 6★ Mythic Passive: 25% chance for Double Strike (+55% extra hit!)
+      let raikaDoubleHit = 0;
+      if (!isTacticalNoDmg && ally.mythicPassive?.id === 'void_double_strike' && enemy.hp > 0 && Math.random() < 0.25) {
+        raikaDoubleHit = Math.max(1, Math.round(dmg * 0.55));
+        enemy.hp = Math.max(0, enemy.hp - raikaDoubleHit);
+        dmg += raikaDoubleHit;
+      }
 
       // Underworld Boss Phase 2: Enrage below 50% HP (+20% ATK)
       let justEnraged = false;
@@ -2310,6 +2487,16 @@ function startAutoBattle(stageId, isUnderworld = false) {
       };
 
       const fxNotes = [];
+      if (raikaDoubleHit > 0) fxNotes.push(`<span style="color:#4ade80;">Golpe Duplo (+${fmt(raikaDoubleHit)})</span>`);
+      if (ally.mythicPassive?.id === 'tidal_regen' && ally.hp > 0) {
+        const liv = allies.filter(a => a.hp > 0).sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp));
+        if (liv[0]) {
+          const rh = Math.max(1, Math.round(liv[0].maxHp * 0.06));
+          liv[0].hp = Math.min(liv[0].maxHp, liv[0].hp + rh);
+          updateAllyBar(liv[0], allies.indexOf(liv[0]), true);
+          fxNotes.push(`<span style="color:#38bdf8;">Graça das Marés +${fmt(rh)}</span>`);
+        }
+      }
       if (executeTriggered) fxNotes.push(`<span style="color:#f97316;">💥 EXECUÇÃO!</span>`);
 
       // Modular Skill Effects
@@ -2516,10 +2703,12 @@ function startAutoBattle(stageId, isUnderworld = false) {
       }
 
       const bossCrit = !bossNoDmg && bossCritBonus > 0 && Math.random() < (0.12 + bossCritBonus);
+      // Elena Ascendida 6★ Mythic Passive (Bastião da Alvorada): -15% incoming team damage while alive
+      const elenaDmgRedMult = allies.some(a => a.hp > 0 && a.mythicPassive?.id === 'dawn_bastion') ? 0.85 : 1.0;
       const mitigated = Math.max(12, enemy.atk * bossAtkMult - target.def * 0.35);
       const rawDmg = bossNoDmg
         ? 0
-        : Math.max(1, Math.round(mitigated * stolenMult * bossExecMult * bossDefPierce * (bossCrit ? 1.35 : 1) * mult * (0.9 + Math.random() * 0.2)));
+        : Math.max(1, Math.round(mitigated * stolenMult * bossExecMult * bossDefPierce * (bossCrit ? 1.35 : 1) * mult * elenaDmgRedMult * (0.9 + Math.random() * 0.2)));
       let absorbed = 0;
       if (rawDmg > 0 && target.shield > 0) {
         absorbed = Math.min(target.shield, rawDmg);
@@ -2528,10 +2717,20 @@ function startAutoBattle(stageId, isUnderworld = false) {
       const dmg = Math.max(0, rawDmg - absorbed);
       target.hp = Math.max(0, target.hp - dmg);
 
+      // Britta 6★ Mythic Passive (Espírito da Colina): reflects 25% of damage taken back to attacker
+      if (dmg > 0 && target.mythicPassive?.id === 'hill_fortress' && enemy.hp > 0) {
+        const refl = Math.max(1, Math.round(dmg * 0.25));
+        enemy.hp = Math.max(0, enemy.hp - refl);
+        if (enemyHpFill) enemyHpFill.style.width = `${Math.max(0, Math.round((enemy.hp / enemy.maxHp) * 100))}%`;
+        if (enemyHpText) enemyHpText.textContent = `${fmt(enemy.hp)} / ${fmt(enemy.maxHp)}`;
+        bossFxNotes.push(`Britta refletiu ${fmt(refl)}!`);
+      }
+
+      const bossHealMult = enemy.antiHealTurns > 0 ? 0.50 : 1.0;
       if (useStolen) {
         for (const ef of (enemy.stolenSkill.effects || [])) {
           if (ef.type === 'lifesteal' && dmg > 0) {
-            const h = Math.max(1, Math.round(dmg * 0.30));
+            const h = Math.max(1, Math.round(dmg * 0.30 * bossHealMult));
             enemy.hp = Math.min(enemy.maxHp, enemy.hp + h);
             bossFxNotes.push(`🩸 +${fmt(h)} HP`);
           } else if (ef.type === 'shield' || ef.type === 'shield_team') {
@@ -2543,7 +2742,7 @@ function startAutoBattle(stageId, isUnderworld = false) {
             enemy.atkBuffTurns = 2;
             bossFxNotes.push(`⚔️ +18% ATK`);
           } else if (ef.type === 'heal_ally' || ef.type === 'heal_team' || ef.type === 'revive') {
-            const h = Math.round(enemy.maxHp * 0.08);
+            const h = Math.round(enemy.maxHp * 0.08 * bossHealMult);
             enemy.hp = Math.min(enemy.maxHp, enemy.hp + h);
             bossFxNotes.push(`💚 Curou +${fmt(h)} HP`);
           } else if (ef.type === 'dot' && target.hp > 0) {
@@ -2560,14 +2759,15 @@ function startAutoBattle(stageId, isUnderworld = false) {
         if (enemy.atkBuffTurns === 0) enemy.atkBuffPct = 0;
       }
 
-      // Underworld Boss: Dreno Abissal (Lv.10+ heals 8% of damage dealt)
+      // Underworld Boss: Dreno Abissal (Lv.10+ heals 8% of damage dealt; halved by Dante's Anti-Heal)
       if (enemy.isUnderworld && enemy.hasAbyssDrain && dmg > 0 && enemy.hp > 0) {
-        const drainHeal = Math.max(1, Math.round(dmg * 0.08));
+        const drainHeal = Math.max(1, Math.round(dmg * 0.08 * bossHealMult));
         enemy.hp = Math.min(enemy.maxHp, enemy.hp + drainHeal);
         if (enemyHpFill) enemyHpFill.style.width = `${Math.max(0, Math.round((enemy.hp / enemy.maxHp) * 100))}%`;
         if (enemyHpText) enemyHpText.textContent = `${fmt(enemy.hp)} / ${fmt(enemy.maxHp)}`;
-        bossFxNotes.push(`Dreno Abissal +${fmt(drainHeal)} HP`);
+        bossFxNotes.push(`Dreno Abissal +${fmt(drainHeal)} HP${bossHealMult < 1 ? ' (-50%)' : ''}`);
       }
+      if (enemy.antiHealTurns > 0) enemy.antiHealTurns -= 1;
 
       // Underworld Boss Milestone (Lv.5, 10, 15...): Onda do Abismo AoE every 3 enemy turns
       const useMilestoneAoe = Boolean(enemy.isUnderworld && enemy.isMilestone && (enemy.turns % 3 === 1));
@@ -3655,6 +3855,9 @@ function startPvpBattle(opponent) {
       skillMult: base.skillMult ?? 1.4,
       skillCooldown: getCharCooldown(base),
       skillEffects: Array.isArray(base.skillEffects) ? base.skillEffects : [],
+      mythicPassive: base.mythicPassive || null,
+      flameStacks: 0,
+      antiHealTurns: 0,
       img: resolveAsset(base.img),
       rarity: base.rarity,
       atk: stats.atk,
@@ -3686,6 +3889,13 @@ function startPvpBattle(opponent) {
     renderArena(true);
     return;
   }
+
+  // Britta 6★ Mythic Passive (Espírito da Colina): 15% HP starting shield for her team
+  [allies, enemies].forEach(team => {
+    if (team.some(u => u.mythicPassive?.id === 'hill_fortress')) {
+      team.forEach(u => { u.shield = Math.max(u.shield, Math.round(u.maxHp * 0.15)); });
+    }
+  });
 
   battleActive = true;
 
@@ -3755,6 +3965,8 @@ function startPvpBattle(opponent) {
       el.classList.add('healed');
     }
   };
+  allies.forEach((u, i) => syncBar(u, 'pvp-a', i));
+  enemies.forEach((u, i) => syncBar(u, 'pvp-e', i));
 
   const triggerShake = () => {
     const box = document.getElementById('arena-box');
@@ -3883,19 +4095,52 @@ function startPvpBattle(opponent) {
     }
 
     const defBreakMult = 1 + (target.defBreakTurns > 0 ? target.defBreakPct : 0);
+    // 6★ Mythic Passives in PvP 4v4
+    const hikariAuraMult = mySide.some(u => u.hp > 0 && u.mythicPassive?.id === 'team_atk_aura') ? 1.15 : 1.0;
+    const elenaDmgRedMult = oppSide.some(u => u.hp > 0 && u.mythicPassive?.id === 'dawn_bastion') ? 0.85 : 1.0;
+    let kaelStackMult = 1.0;
+    if (actor.mythicPassive?.id === 'immortal_flame') {
+      if (target.dotTurns > 0 && (actor.flameStacks || 0) < 5) actor.flameStacks = (actor.flameStacks || 0) + 1;
+      kaelStackMult = 1 + (actor.flameStacks || 0) * 0.08;
+    }
+    const critDmgMult = actor.mythicPassive?.id === 'immortal_flame' ? 2.0 : 1.5;
+    const defEff = actor.mythicPassive?.id === 'void_double_strike' ? target.def * 0.175 : target.def * 0.25;
+    const danteHighHpMult = (actor.mythicPassive?.id === 'eclipse_wound' && (target.hp / target.maxHp) > 0.50) ? 1.20 : 1.0;
+
     const isCrit = !noDmg && Math.random() < (0.16 + extraCrit);
-    const mitigated = Math.max(10, actor.atk * actor.prestigeMult * atkBuffMult - target.def * 0.25);
+    const mitigated = Math.max(10, actor.atk * actor.prestigeMult * atkBuffMult * hikariAuraMult * kaelStackMult - defEff);
     const rawDmg = noDmg
       ? 0
-      : Math.max(1, Math.round(mitigated * activeMult * mult * execMult * defBreakMult * (isCrit ? 1.5 : 1) * (0.92 + Math.random() * 0.16)));
+      : Math.max(1, Math.round(mitigated * activeMult * mult * execMult * danteHighHpMult * defBreakMult * elenaDmgRedMult * (isCrit ? critDmgMult : 1) * (0.92 + Math.random() * 0.16)));
 
     let absorbed = 0;
     if (rawDmg > 0 && target.shield > 0) {
       absorbed = Math.min(target.shield, rawDmg);
       target.shield -= absorbed;
     }
-    const dmg = Math.max(0, rawDmg - absorbed);
+    let dmg = Math.max(0, rawDmg - absorbed);
     if (dmg > 0) target.hp = Math.max(0, target.hp - dmg);
+
+    const notes = [];
+    // Dante 6★ Mythic Passive: applies 50% Anti-Heal wound for 2 turns
+    if (!noDmg && actor.mythicPassive?.id === 'eclipse_wound' && target.hp > 0) {
+      target.antiHealTurns = 2;
+      notes.push('Ferida -50% Cura');
+    }
+    // Raika 6★ Mythic Passive: 25% chance for Double Strike
+    if (!noDmg && actor.mythicPassive?.id === 'void_double_strike' && target.hp > 0 && Math.random() < 0.25) {
+      const extraHit = Math.max(1, Math.round(dmg * 0.55));
+      target.hp = Math.max(0, target.hp - extraHit);
+      dmg += extraHit;
+      notes.push('Golpe Duplo');
+    }
+    // Britta 6★ Mythic Passive: reflects 25% damage back to attacker
+    if (dmg > 0 && target.mythicPassive?.id === 'hill_fortress' && actor.hp > 0) {
+      const refl = Math.max(1, Math.round(dmg * 0.25));
+      actor.hp = Math.max(0, actor.hp - refl);
+      syncBar(actor, myPrefix, actorIdx);
+      notes.push(`Refletido -${fmt(refl)}`);
+    }
     syncBar(target, oppPrefix, targetIdx);
 
     if (target.defBreakTurns > 0) {
@@ -3903,12 +4148,12 @@ function startPvpBattle(opponent) {
       if (target.defBreakTurns === 0) target.defBreakPct = 0;
     }
 
-    const notes = [];
+    const healMultFor = u => (u.antiHealTurns > 0 ? 0.50 : 1.0);
     if (isSkill) {
       for (const ef of effects) {
         const val = Number(ef.value || 0);
         if (ef.type === 'lifesteal' && dmg > 0) {
-          const h = Math.max(1, Math.round(dmg * val));
+          const h = Math.max(1, Math.round(dmg * val * healMultFor(actor)));
           actor.hp = Math.min(actor.maxHp, actor.hp + h);
           syncBar(actor, myPrefix, actorIdx, true);
           notes.push(`+${fmt(h)} HP`);
@@ -3939,14 +4184,14 @@ function startPvpBattle(opponent) {
         } else if (ef.type === 'heal_ally' && val > 0) {
           const liv = mySide.filter(u => u.hp > 0).sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp));
           if (liv[0]) {
-            const h = Math.round(liv[0].maxHp * val);
+            const h = Math.round(liv[0].maxHp * val * healMultFor(liv[0]));
             liv[0].hp = Math.min(liv[0].maxHp, liv[0].hp + h);
             syncBar(liv[0], myPrefix, mySide.indexOf(liv[0]), true);
             notes.push(`Curou ${liv[0].name}`);
           }
         } else if (ef.type === 'heal_team' && val > 0) {
           mySide.forEach((u, i) => {
-            if (u.hp > 0) { u.hp = Math.min(u.maxHp, u.hp + Math.round(u.maxHp * val)); syncBar(u, myPrefix, i, true); }
+            if (u.hp > 0) { u.hp = Math.min(u.maxHp, u.hp + Math.round(u.maxHp * val * healMultFor(u))); syncBar(u, myPrefix, i, true); }
           });
           notes.push('Cura Grupo');
         } else if (ef.type === 'cleanse') {
@@ -3956,6 +4201,7 @@ function startPvpBattle(opponent) {
               u.defBreakTurns = 0;
               u.dotDmg = 0;
               u.dotTurns = 0;
+              u.antiHealTurns = 0;
             }
           });
           notes.push('Purificacao');
@@ -3974,6 +4220,18 @@ function startPvpBattle(opponent) {
         }
       }
     }
+
+    // Seraphina 6★ Mythic Passive (Graça das Marés): auto-heals lowest HP ally 6% each turn
+    if (actor.hp > 0 && actor.mythicPassive?.id === 'tidal_regen') {
+      const liv = mySide.filter(u => u.hp > 0).sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp));
+      if (liv[0]) {
+        const rh = Math.max(1, Math.round(liv[0].maxHp * 0.06 * healMultFor(liv[0])));
+        liv[0].hp = Math.min(liv[0].maxHp, liv[0].hp + rh);
+        syncBar(liv[0], myPrefix, mySide.indexOf(liv[0]), true);
+        notes.push(`Mares +${fmt(rh)}`);
+      }
+    }
+    if (actor.antiHealTurns > 0) actor.antiHealTurns -= 1;
 
     const actorEl = document.getElementById(`${myPrefix}-${actorIdx}`);
     actorEl?.classList.add('attacking');

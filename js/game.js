@@ -2,8 +2,8 @@
 // ANIME WARLORDS — State, Gacha & Mechanics
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=90';
-import { generateSessionToken, generateTransferCode, scheduleCloudSave, updateCloudTeamMeta } from './cloud.js?v=90';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=91';
+import { generateSessionToken, generateTransferCode, scheduleCloudSave, updateCloudTeamMeta } from './cloud.js?v=91';
 
 const SAVE_KEY = 'anime_warlords_save_v1';
 const ENERGY_REGEN_SECONDS = 25; // Fast & fun regen (1 energy every 25s)
@@ -202,7 +202,7 @@ export const LEVEL_GROWTH_BY_RARITY = {
   3: 0.17, // +17% per level
   4: 0.23, // +23% per level
   5: 0.32, // +32% per level
-  6: 0.44, // +44% per level
+  6: 0.68, // +68% per level (Mythic 6★ exclusive scaling!)
 };
 
 // Rarity-scaled duplicate fusion bonus (diminishing returns after +10 so 1★ spam never beats 5★/6★)
@@ -358,7 +358,8 @@ export function performGacha(state, mode, count) {
         rarity = Math.random() < 0.25 ? 6 : 5;
         state.pity = 0;
       } else {
-        rarity = pickRarity('gem', 4);
+        const minR = (count === 10 && i === 9 && !results.some(r => r.char.rarity >= 4)) ? 4 : 1;
+        rarity = pickRarity('gem', minR);
         if (rarity >= 5) state.pity = 0;
       }
     } else {
@@ -397,6 +398,61 @@ export function levelUpChar(state, charId, count = 1) {
   entry.level += n;
   saveState(state);
   return { ok: true, newLevel: entry.level, gained: n, spent: cost };
+}
+
+// Level Inheritance / Transfer (70% conversion, NOT 1:1 — donor resets to Lv.1)
+export const LEVEL_TRANSFER_RATIO = 0.70;
+
+export function getLevelTransferPreview(state, donorId, targetId) {
+  const donor = state.owned?.[donorId];
+  const target = state.owned?.[targetId];
+  if (!donor || !target || donorId === targetId) return null;
+  const donorLv = donor.level || 1;
+  const targetLv = target.level || 1;
+  if (donorLv <= 1) return { ok: false, reason: 'O doador precisa estar acima do Nível 1.' };
+  const inheritedLv = 1 + Math.max(1, Math.floor((donorLv - 1) * LEVEL_TRANSFER_RATIO));
+  if (inheritedLv <= targetLv) {
+    return {
+      ok: false,
+      donorLv,
+      targetLv,
+      inheritedLv,
+      cost: 0,
+      reason: `O receptor já está no Nv.${targetLv} (herança de 70% seria Nv.${inheritedLv}).`,
+    };
+  }
+  const gained = inheritedLv - targetLv;
+  const cost = Math.max(500, gained * 250);
+  return {
+    ok: true,
+    donorLv,
+    targetLv,
+    inheritedLv,
+    gained,
+    cost,
+    canAfford: state.gold >= cost,
+  };
+}
+
+export function transferCharLevel(state, donorId, targetId) {
+  const prev = getLevelTransferPreview(state, donorId, targetId);
+  if (!prev) return { ok: false, reason: 'Personagens inválidos.' };
+  if (!prev.ok) return { ok: false, reason: prev.reason };
+  if (state.gold < prev.cost) {
+    return { ok: false, reason: `Precisa de ${prev.cost.toLocaleString('pt-BR')} Ouro para a transferência!` };
+  }
+  state.gold -= prev.cost;
+  state.owned[targetId].level = prev.inheritedLv;
+  state.owned[donorId].level = 1;
+  saveState(state);
+  return {
+    ok: true,
+    donorName: CHAR_MAP[donorId]?.name || donorId,
+    targetName: CHAR_MAP[targetId]?.name || targetId,
+    newLevel: prev.inheritedLv,
+    gained: prev.gained,
+    cost: prev.cost,
+  };
 }
 
 export function awakenChar(state, charId) {
@@ -601,6 +657,30 @@ export function completeStageVictory(state, stageId) {
   const leveledUp = grantXp(state, stage.rewardXp);
   saveState(state);
   return { goldEarned, gemsEarned, xpEarned: stage.rewardXp, isFirstClear, leveledUp };
+}
+
+export function quickFarmStage(state, stageId, times = 5) {
+  const n = Math.max(1, Math.min(20, Math.floor(Number(times) || 5)));
+  const baseStage = STAGES.find(s => s.id === stageId);
+  if (!baseStage) return { ok: false, reason: 'Fase não encontrada.' };
+  if (!(state.clearedStages || []).includes(stageId)) {
+    return { ok: false, reason: 'Vença esta fase pelo menos 1 vez antes de usar Farm Rápido.' };
+  }
+  const stage = getScaledStage(baseStage, state);
+  const totalEnergy = stage.energyCost * n;
+  if (state.energy < totalEnergy) {
+    return { ok: false, needEnergy: totalEnergy, reason: `Energia insuficiente! Precisa de ${totalEnergy} de Energia.` };
+  }
+  state.energy -= totalEnergy;
+  const goldEarned = stage.rewardGold * n;
+  const gemsEarned = stage.rewardGems * n;
+  const xpEarned = stage.rewardXp * n;
+  state.gold += goldEarned;
+  state.gems += gemsEarned;
+  state.totalVictories = (state.totalVictories || 0) + n;
+  const leveledUp = grantXp(state, xpEarned);
+  saveState(state);
+  return { ok: true, times: n, stageCode: stage.code, energySpent: totalEnergy, goldEarned, gemsEarned, xpEarned, leveledUp };
 }
 
 // ==========================================

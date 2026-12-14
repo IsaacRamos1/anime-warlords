@@ -2,10 +2,10 @@
 // ANIME WARLORDS — UI & Screen Controller
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=88';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=90';
 import {
   loadState, saveState, resetSave, sanitizeLoadedState, sanitizePlayerName, buildTeamSnapshot, xpForNextLevel, tickEnergy,
-  getCharStats, getPvpCharStats, getPvpPrestigeMult, getPvpTeamPower, getLevelUpCost, getTeamPower, getElementMultiplier,
+  getCharStats, getPvpCharStats, getPvpPrestigeMult, getPvpTeamPower, getLevelUpCost, getMultiLevelUpCost, getMaxAffordableLevels, getTeamPower, getElementMultiplier,
   performGacha, levelUpChar, awakenChar, awakenAllChars, toggleTeamMember,
   COMBINE_REQUIRED, getCombinableCountByRarity, combineSelectedCards,
   autoOptimizeTeam, runQuickQuest, claimDailyGift, completeStageVictory,
@@ -14,7 +14,7 @@ import {
   getAchievementState, countClaimableAchievements, claimAchievement,
   getPrestigeDamageMult, getPrestigeResetCost, getScaledStage, performPrestigeReset, getCharCooldown,
   getUnderworldBossState, completeUnderworldVictory
-} from './game.js?v=88';
+} from './game.js?v=90';
 import { sfx } from './sfx.js?v=33';
 import { ICONS, elIcon } from './icons.js?v=71';
 import { loadAssetBundle, hydrateGameAssets, resolveAsset } from './assets.js?v=33';
@@ -23,7 +23,7 @@ import {
   syncCloudByToken, rotateCloudCode, generateTransferCode,
   updateCloudTeamMeta, setCloudPlayerName, fetchArenaHub,
   arenaTicketAction, reportPvpResult, claimSeasonReward, setPvpOptOut
-} from './cloud.js?v=88';
+} from './cloud.js?v=90';
 import { initAmbientVfx, setVfxTheme } from './vfx.js?v=88';
 
 let state = loadState();
@@ -33,7 +33,17 @@ let activeChapter = 1;
 let questsSubTab = 'quests'; // 'quests' | 'buildings' | 'achievements'
 let filterElement = 'all';
 let filterRarity = 0; // 0 = all, 1..6
-let battleSpeed = 1;   // 1 or 2
+let battleSpeed = 1;   // 1, 2, 3 or 4
+const BATTLE_SPEEDS = [1, 2, 3, 4];
+const cycleBattleSpeed = () => {
+  const idx = BATTLE_SPEEDS.indexOf(battleSpeed);
+  battleSpeed = BATTLE_SPEEDS[(idx + 1) % BATTLE_SPEEDS.length];
+  return battleSpeed;
+};
+const getBattleDelay = (baseMs = 620) => {
+  const mult = battleSpeed === 4 ? 0.21 : battleSpeed === 3 ? 0.32 : battleSpeed === 2 ? 0.52 : 1;
+  return Math.max(95, Math.round(baseMs * mult));
+};
 let battleActive = false;
 let slideshowTimer = null;
 let slideshowFrontLayer = 'a';
@@ -1449,18 +1459,51 @@ function openCharModal(charId) {
         <div class="stat-box"><span>${ICONS.fire} Poder</span><strong style="color:#fb923c;">${fmt(stats.power)}</strong></div>
       </div>
 
+      <!-- MULTI-LEVEL UPGRADE PANEL -->
+      <div style="background:#0f172a;border:1.5px solid #334155;border-radius:14px;padding:10px;margin:10px 0;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <span style="font-size:11px;font-weight:900;color:#fde047;">Evoluir Nível</span>
+          <span id="up-level-preview" style="font-size:11px;font-weight:800;color:#cbd5e1;">Nv.${entry.level} → Nv.${entry.level + 1}</span>
+        </div>
+
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin-bottom:8px;">
+          <button type="button" class="filter-pill active" data-up-preset="1" style="justify-content:center;padding:5px 0;">+1x</button>
+          <button type="button" class="filter-pill" data-up-preset="10" style="justify-content:center;padding:5px 0;">+10x</button>
+          <button type="button" class="filter-pill" data-up-preset="20" style="justify-content:center;padding:5px 0;">+20x</button>
+          <button type="button" class="filter-pill" data-up-preset="max" style="justify-content:center;padding:5px 0;">MAX</button>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:6px;margin-bottom:8px;">
+          <span style="font-size:11px;color:#94a3b8;font-weight:700;">Qtd:</span>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-up-minus" style="padding:4px 10px;font-size:14px;font-weight:900;">-</button>
+          <input type="number" id="input-up-count" min="1" max="500" value="1"
+            style="width:68px;text-align:center;background:#020617;border:1px solid #475569;border-radius:8px;color:#fff;padding:5px 6px;font-size:13px;font-weight:900;" />
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-up-plus" style="padding:4px 10px;font-size:14px;font-weight:900;">+</button>
+          <span id="up-power-gain" style="margin-left:auto;font-size:11px;font-weight:800;color:#4ade80;"></span>
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;background:#020617;border-radius:9px;padding:7px 9px;margin-bottom:8px;font-size:11px;">
+          <div>
+            <div style="color:#94a3b8;">Custo total: <strong id="up-cost-val" style="color:#fde047;">${fmt(lvCost)}G</strong></div>
+            <div style="color:#94a3b8;">Seu Ouro: <strong style="color:#e2e8f0;">${fmt(state.gold)}G</strong></div>
+          </div>
+          <div id="up-afford-badge" style="font-size:11px;font-weight:900;text-align:right;"></div>
+        </div>
+
+        <button class="btn btn-gold" id="btn-level-up" style="width:100%;padding:9px;font-size:13px;">
+          Evoluir +1 Nível (${fmt(lvCost)}G)
+        </button>
+      </div>
+
       <div class="detail-actions">
         <button class="btn ${inTeam ? 'btn-danger' : 'btn-green'}" id="btn-toggle-team">
           ${inTeam ? 'Remover do Time' : 'Equipar no Time'}
         </button>
         <button class="btn btn-ghost" id="btn-set-featured" ${isFeatured ? 'disabled' : ''}>
-          ${isFeatured ? '⭐ Em Destaque' : '⭐ Destacar na Home'}
+          ${isFeatured ? 'Em Destaque' : 'Destacar na Home'}
         </button>
-        <button class="btn btn-gold" id="btn-level-up" ${state.gold < lvCost ? 'disabled' : ''}>
-          ⬆️ Nível (${fmt(lvCost)}G)
-        </button>
-        <button class="btn btn-purple" id="btn-awaken" ${canFuse ? '' : 'disabled'}>
-          🔮 Fundir Cópia (${entry.count >= 2 ? 'x1' : 'Precisa x2'})
+        <button class="btn btn-purple" id="btn-awaken" style="grid-column:1/-1;" ${canFuse ? '' : 'disabled'}>
+          Fundir Cópia (${entry.count >= 2 ? 'x1 disponível' : 'Precisa x2'})
         </button>
       </div>
     </div>
@@ -1468,6 +1511,101 @@ function openCharModal(charId) {
 
   document.getElementById('close-char').onclick = closeModal;
   document.getElementById('btn-expand-art').onclick = () => openFullArtLightbox(charId);
+
+  let upMode = '1'; // '1' | '10' | '20' | 'max' | 'custom'
+  let upCount = 1;
+
+  const inputUp = document.getElementById('input-up-count');
+  const btnLevelUp = document.getElementById('btn-level-up');
+  const previewLvEl = document.getElementById('up-level-preview');
+  const powerGainEl = document.getElementById('up-power-gain');
+  const costValEl = document.getElementById('up-cost-val');
+  const affordEl = document.getElementById('up-afford-badge');
+  const presetBtns = Array.from(modalRoot.querySelectorAll('[data-up-preset]'));
+
+  const syncUpgradePanel = () => {
+    let targetLevels = upCount;
+    let totalCost = 0;
+    let canAfford = false;
+
+    if (upMode === 'max') {
+      const maxInfo = getMaxAffordableLevels(entry.level, c.rarity, state.gold, 500);
+      targetLevels = maxInfo.levels;
+      totalCost = maxInfo.totalCost;
+      canAfford = maxInfo.levels >= 1;
+      if (inputUp) inputUp.value = Math.max(1, targetLevels);
+    } else {
+      targetLevels = Math.max(1, Math.min(500, Math.floor(Number(upCount) || 1)));
+      upCount = targetLevels;
+      totalCost = getMultiLevelUpCost(entry.level, c.rarity, targetLevels);
+      canAfford = state.gold >= totalCost;
+      if (inputUp && document.activeElement !== inputUp) inputUp.value = targetLevels;
+    }
+
+    const displayLevels = Math.max(1, targetLevels);
+    const nextStats = getCharStats(charId, { ...entry, level: entry.level + displayLevels });
+    const powerGain = Math.max(0, nextStats.power - stats.power);
+
+    presetBtns.forEach(b => b.classList.toggle('active', b.dataset.upPreset === upMode));
+    if (previewLvEl) {
+      previewLvEl.textContent = upMode === 'max' && targetLevels === 0
+        ? `Nv.${entry.level} (Ouro insuficiente para +1)`
+        : `Nv.${entry.level} → Nv.${entry.level + displayLevels}`;
+    }
+    if (powerGainEl) powerGainEl.textContent = `+${fmt(powerGain)} Poder`;
+    if (costValEl) costValEl.textContent = `${fmt(totalCost)}G`;
+
+    if (affordEl) {
+      if (canAfford) {
+        const left = state.gold - totalCost;
+        affordEl.innerHTML = `<span style="color:#4ade80;">Tem Ouro!</span><div style="font-size:10px;color:#94a3b8;font-weight:700;">Sobra ${fmt(left)}G</div>`;
+      } else {
+        const missing = Math.max(1, totalCost - state.gold);
+        affordEl.innerHTML = `<span style="color:#fb7185;">Ouro insuficiente</span><div style="font-size:10px;color:#fda4af;font-weight:700;">Falta ${fmt(missing)}G</div>`;
+      }
+    }
+
+    if (btnLevelUp) {
+      btnLevelUp.disabled = !canAfford;
+      btnLevelUp.textContent = canAfford
+        ? `Evoluir +${displayLevels} ${displayLevels === 1 ? 'Nível' : 'Níveis'} (${fmt(totalCost)}G)`
+        : `Falta ${fmt(Math.max(1, totalCost - state.gold))}G para +${displayLevels}`;
+    }
+  };
+
+  presetBtns.forEach(btn => {
+    btn.onclick = () => {
+      sfx.click();
+      upMode = btn.dataset.upPreset;
+      if (upMode !== 'max') upCount = Number(upMode);
+      syncUpgradePanel();
+    };
+  });
+
+  document.getElementById('btn-up-minus').onclick = () => {
+    sfx.click();
+    const cur = upMode === 'max' ? Math.max(1, Number(inputUp.value) || 1) : upCount;
+    upCount = Math.max(1, cur - 1);
+    upMode = [1, 10, 20].includes(upCount) ? String(upCount) : 'custom';
+    syncUpgradePanel();
+  };
+
+  document.getElementById('btn-up-plus').onclick = () => {
+    sfx.click();
+    const cur = upMode === 'max' ? Math.max(1, Number(inputUp.value) || 1) : upCount;
+    upCount = Math.min(500, cur + 1);
+    upMode = [1, 10, 20].includes(upCount) ? String(upCount) : 'custom';
+    syncUpgradePanel();
+  };
+
+  inputUp.addEventListener('input', () => {
+    const val = Math.max(1, Math.min(500, Math.floor(Number(inputUp.value) || 1)));
+    upCount = val;
+    upMode = [1, 10, 20].includes(val) ? String(val) : 'custom';
+    syncUpgradePanel();
+  });
+
+  syncUpgradePanel();
 
   document.getElementById('btn-toggle-team').onclick = () => {
     const res = toggleTeamMember(state, charId);
@@ -1490,10 +1628,18 @@ function openCharModal(charId) {
   };
 
   document.getElementById('btn-level-up').onclick = () => {
-    const res = levelUpChar(state, charId);
-    if (!res.ok) showToast(res.reason);
+    const qty = upMode === 'max'
+      ? getMaxAffordableLevels(entry.level, c.rarity, state.gold, 500).levels
+      : upCount;
+    if (qty < 1) {
+      showToast('Ouro insuficiente para evoluir!', 'error');
+      return;
+    }
+    const res = levelUpChar(state, charId, qty);
+    if (!res.ok) showToast(res.reason, 'error');
     else {
       sfx.upgrade();
+      showToast(`${c.name} subiu +${res.gained} ${res.gained === 1 ? 'nível' : 'níveis'} (Nv.${res.newLevel})!`, 'success');
       updateHUD();
       renderScreen();
       openCharModal(charId);
@@ -1552,7 +1698,7 @@ function renderBattle() {
   const resets = state.prestigeResets || 0;
   const dmgBonusPct = resets * 25;
   const resetCost = getPrestigeResetCost(state);
-  const hpRatePct = isEmerald ? 28 : 18;
+  const hpRatePct = isEmerald ? 20 : 18;
   const atkRatePct = isEmerald ? 24 : 14;
 
   const stagesHtml = chapterStages.map(rawSt => {
@@ -1976,7 +2122,7 @@ function startAutoBattle(stageId, isUnderworld = false) {
     }
 
     document.getElementById('btn-speed').onclick = () => {
-      battleSpeed = battleSpeed === 1 ? 2 : 1;
+      cycleBattleSpeed();
       document.getElementById('btn-speed').textContent = `${battleSpeed}x`;
     };
     document.getElementById('btn-flee').onclick = () => {
@@ -2528,7 +2674,7 @@ function startAutoBattle(stageId, isUnderworld = false) {
       }
     }
 
-    setTimeout(stepBattle, battleSpeed === 2 ? 320 : 620);
+    setTimeout(stepBattle, getBattleDelay(620));
   }
 
   function finishBattle(won) {
@@ -3583,7 +3729,7 @@ function startPvpBattle(opponent) {
   `, false);
 
   document.getElementById('btn-pvp-speed').onclick = () => {
-    battleSpeed = battleSpeed === 1 ? 2 : 1;
+    cycleBattleSpeed();
     document.getElementById('btn-pvp-speed').textContent = `${battleSpeed}x`;
   };
   document.getElementById('btn-pvp-flee').onclick = async () => {
@@ -3709,7 +3855,7 @@ function startPvpBattle(opponent) {
       actor.hp = Math.max(0, actor.hp - actor.dotDmg);
       syncBar(actor, myPrefix, actorIdx);
       if (actor.dotTurns === 0) actor.dotDmg = 0;
-      if (actor.hp <= 0) { setTimeout(stepPvp, battleSpeed === 2 ? 220 : 420); return; }
+      if (actor.hp <= 0) { setTimeout(stepPvp, getBattleDelay(420)); return; }
     }
 
     actor.turns += 1;
@@ -3846,7 +3992,7 @@ function startPvpBattle(opponent) {
         : `${sideTag} <strong>${actor.name}</strong> ${isSkill ? `usou <strong style="color:${elColor};">${actor.skill}</strong>` : 'atacou'} em <strong>${target.name}</strong>: <strong style="color:${elColor};">${fmt(dmg)}</strong>${isCrit ? ' CRIT!' : ''}${fxTxt}`;
     }
 
-    setTimeout(stepPvp, battleSpeed === 2 ? 290 : 560);
+    setTimeout(stepPvp, getBattleDelay(560));
   }
 
   setTimeout(stepPvp, 480);

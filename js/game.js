@@ -2,8 +2,8 @@
 // ANIME WARLORDS — State, Gacha & Mechanics
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=88';
-import { generateSessionToken, generateTransferCode, scheduleCloudSave, updateCloudTeamMeta } from './cloud.js?v=88';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=90';
+import { generateSessionToken, generateTransferCode, scheduleCloudSave, updateCloudTeamMeta } from './cloud.js?v=90';
 
 const SAVE_KEY = 'anime_warlords_save_v1';
 const ENERGY_REGEN_SECONDS = 25; // Fast & fun regen (1 energy every 25s)
@@ -273,6 +273,31 @@ export function getLevelUpCost(level, rarity) {
   return Math.floor((120 + rarity * 65) * Math.pow(level, 1.32));
 }
 
+export function getMultiLevelUpCost(currentLevel, rarity, count = 1) {
+  const n = Math.max(1, Math.min(500, Math.floor(Number(count) || 1)));
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    total += getLevelUpCost(currentLevel + i, rarity);
+  }
+  return total;
+}
+
+export function getMaxAffordableLevels(currentLevel, rarity, gold, maxCap = 500) {
+  let levels = 0;
+  let totalCost = 0;
+  let budget = Math.max(0, Math.floor(Number(gold) || 0));
+  while (levels < maxCap) {
+    const nextCost = getLevelUpCost(currentLevel + levels, rarity);
+    if (totalCost + nextCost > budget) break;
+    totalCost += nextCost;
+    levels += 1;
+  }
+  return {
+    levels,
+    totalCost: levels > 0 ? totalCost : getLevelUpCost(currentLevel, rarity),
+  };
+}
+
 export function getTeamPower(state) {
   return state.team.reduce((sum, id) => {
     const entry = state.owned[id];
@@ -361,16 +386,17 @@ export function performGacha(state, mode, count) {
   return { ok: true, results };
 }
 
-export function levelUpChar(state, charId) {
+export function levelUpChar(state, charId, count = 1) {
   const entry = state.owned[charId];
   const base = CHAR_MAP[charId];
   if (!entry || !base) return { ok: false, reason: 'Personagem não encontrada.' };
-  const cost = getLevelUpCost(entry.level, base.rarity);
+  const n = Math.max(1, Math.min(500, Math.floor(Number(count) || 1)));
+  const cost = getMultiLevelUpCost(entry.level, base.rarity, n);
   if (state.gold < cost) return { ok: false, reason: `Precisa de ${cost.toLocaleString('pt-BR')} Ouro!` };
   state.gold -= cost;
-  entry.level += 1;
+  entry.level += n;
   saveState(state);
-  return { ok: true, newLevel: entry.level };
+  return { ok: true, newLevel: entry.level, gained: n, spent: cost };
 }
 
 export function awakenChar(state, charId) {
@@ -734,7 +760,7 @@ export function getScaledStage(stage, state) {
   const resets = state.prestigeResets || 0;
   if (resets <= 0) return stage;
   const isChap2Plus = (stage.chapter || 1) >= 2;
-  const hpRate = isChap2Plus ? 0.28 : 0.18;
+  const hpRate = isChap2Plus ? 0.20 : 0.18;
   const atkRate = isChap2Plus ? 0.24 : 0.14;
   const powerRate = isChap2Plus ? 0.26 : 0.16;
   const goldRate = isChap2Plus ? 0.28 : 0.20;
@@ -803,9 +829,11 @@ export function getUnderworldBossState(state) {
   const element = UNDERWORLD_ELEMENTS[(level - 1) % UNDERWORLD_ELEMENTS.length];
   const isMilestone = (level % 5 === 0);
   const hasAbyssDrain = level >= 10;
-  const baseHp = Math.round(900 * Math.pow(1.20, level - 1));
-  const baseAtk = Math.round(38 * Math.pow(1.15, level - 1));
-  const hp = isMilestone ? Math.round(baseHp * 1.18) : baseHp;
+  // Controlled polynomial scaling (avoids exponential HP sponge at Lv.35+ while keeping ATK & mechanics challenging)
+  const lv = level - 1;
+  const baseHp = Math.round(900 + 260 * lv + 46 * lv * lv);
+  const baseAtk = Math.round(38 + 26 * lv + 1.65 * lv * lv);
+  const hp = isMilestone ? Math.round(baseHp * 1.15) : baseHp;
   const atk = isMilestone ? Math.round(baseAtk * 1.10) : baseAtk;
   const energyCost = 6;
   const rewardEnergy = 8 + Math.min(12, Math.floor((level - 1) / 2));

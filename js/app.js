@@ -2,7 +2,7 @@
 // ANIME WARLORDS — UI & Screen Controller
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS, STELLAR_BANNER_6STAR_IDS, getStellarBannerByIndex } from './data.js?v=97';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS, STELLAR_BANNER_6STAR_IDS, getStellarBannerByIndex } from './data.js?v=98';
 import {
   loadState, saveState, resetSave, sanitizeLoadedState, sanitizePlayerName, buildTeamSnapshot, xpForNextLevel, tickEnergy,
   getCharStats, getPvpCharStats, getPvpPrestigeMult, getPvpTeamPower, getLevelUpCost, getMultiLevelUpCost, getMaxAffordableLevels, getTeamPower, getElementMultiplier,
@@ -15,7 +15,7 @@ import {
   getPrestigeDamageMult, getPrestigeResetCost, getScaledStage, performPrestigeReset, getCharCooldown,
   getUnderworldBossState, completeUnderworldVictory,
   getBossWagerConfig, chargeBossWager, grantBossWagerReward, applyEra2PioneerReset, rollLyraD20
-} from './game.js?v=97';
+} from './game.js?v=98';
 import { sfx } from './sfx.js?v=33';
 import { ICONS, elIcon } from './icons.js?v=71';
 import { loadAssetBundle, hydrateGameAssets, resolveAsset } from './assets.js?v=33';
@@ -25,7 +25,7 @@ import {
   updateCloudTeamMeta, setCloudPlayerName, fetchArenaHub,
   arenaTicketAction, reportPvpResult, claimSeasonReward, setPvpOptOut,
   fetchActiveSeason, fetchHallOfFame, claimEra2PioneerKit
-} from './cloud.js?v=97';
+} from './cloud.js?v=98';
 import { initAmbientVfx, setVfxTheme } from './vfx.js?v=96';
 
 let state = loadState();
@@ -4915,15 +4915,20 @@ async function bootApp() {
   window.addEventListener('pagehide', () => flushCloudSave(state));
 
   // Auto-sync from cloud on startup if configured (never wipe newer unsaved local progress!)
+  let justRestoredFromEra1 = false;
   if (isCloudConfigured() && state.sessionToken) {
     const syncRes = await syncCloudByToken(state.sessionToken);
     if (syncRes.ok && syncRes.save_data) {
       const cloudRev = syncRes.revision || 0;
       const localRev = state.cloudRevision || 0;
       const cloudTime = syncRes.updated_at ? Date.parse(syncRes.updated_at) : 0;
+      const isServerRestore = Boolean(
+        syncRes.save_data.era1Restored &&
+        (Number(syncRes.save_data.era1RestoredAt) || 0) > (Number(state.era1RestoredAt) || 0)
+      );
       const localUnsavedNewer = (state.localUpdatedAt || 0) > (state.lastCloudSavedAt || 0)
         && (state.localUpdatedAt || 0) > (cloudTime + 2000);
-      if (cloudRev > localRev && !localUnsavedNewer) {
+      if (isServerRestore || (cloudRev > localRev && !localUnsavedNewer)) {
         state = sanitizeLoadedState({
           ...syncRes.save_data,
           sessionToken: syncRes.session_token,
@@ -4932,6 +4937,7 @@ async function bootApp() {
           lastCloudSavedAt: Date.now(),
         });
         saveState(state, true);
+        if (isServerRestore) justRestoredFromEra1 = true;
       } else if (localUnsavedNewer) {
         state.cloudRevision = Math.max(localRev, cloudRev);
         await pushCloudSave(state);
@@ -4950,6 +4956,26 @@ async function bootApp() {
 
   updateHUD();
   renderScreen();
+  if (justRestoredFromEra1) {
+    openModal(`
+      <div class="modal-box" style="text-align:center;">
+        <h3 style="color:#fde047;margin-bottom:8px;">Conta Restaurada!</h3>
+        <p style="font-size:12px;color:#cbd5e1;line-height:1.55;margin-bottom:12px;">
+          Ouvimos o feedback de vocês: a <strong>Era 2</strong> agora é uma expansão <strong>sem reset de contas</strong>!
+        </p>
+        <div style="background:#0f172a;border:1.5px solid rgba(74,222,128,0.45);border-radius:12px;padding:11px;margin-bottom:12px;text-align:left;font-size:11px;color:#e2e8f0;line-height:1.6;">
+          <div style="font-weight:900;color:#4ade80;margin-bottom:4px;">O que foi devolvido à sua conta:</div>
+          <div>• Time principal, níveis e despertares salvos no Hall da Fama</div>
+          <div>• Renascimentos, nível do Vaelor e progresso de Campanha</div>
+          <div>• Você manteve o 6★ gratuito do Kit do Pioneiro</div>
+          <div>• Compensação especial: <strong>+15.000 Diamantes</strong> e <strong>+500.000 Ouro</strong></div>
+        </div>
+        <button class="btn btn-gold" id="btn-restore-ok" style="width:100%;">Voltar para a batalha!</button>
+      </div>
+    `);
+    document.getElementById('btn-restore-ok').onclick = () => { closeModal(); renderScreen(); };
+    return;
+  }
   const migrated = await checkEra2MigrationIfNeeded();
   if (!migrated) showUpdatePopupIfNeeded();
 }
@@ -4970,12 +4996,12 @@ async function openHallOfFameModal() {
   const activeEra = res.ok ? (res.active_era || 1) : 1;
 
   let listHtml = '';
-  if (!closed) {
+  if (rows.length === 0 && !closed) {
     listHtml = `
       <div style="background:#0f172a;border:1px dashed rgba(250,204,21,0.45);border-radius:14px;padding:16px 12px;text-align:center;color:#cbd5e1;font-size:12px;line-height:1.55;">
-        <div style="font-size:13px;font-weight:900;color:#fde047;margin-bottom:4px;">Era 1 em Andamento</div>
-        Os <strong>20 maiores guerreiros</strong> da Arena no momento do encerramento da Era 1 serão eternizados para sempre neste Hall da Fama.<br/>
-        <span style="color:#7dd3fc;font-size:11px;">Todos os jogadores da Era 1 receberão o Kit do Pioneiro (1 Mítico 6★ aleatório justo + Presente Jogador da Era 1) quando a Era 2 começar.</span>
+        <div style="font-size:13px;font-weight:900;color:#fde047;margin-bottom:4px;">Hall da Fama da Era 1</div>
+        Os <strong>20 maiores guerreiros</strong> da Arena na Era 1 ficam eternizados para sempre neste Hall da Fama.<br/>
+        <span style="color:#7dd3fc;font-size:11px;">Suas contas e personagens nunca são apagados.</span>
       </div>
     `;
   } else if (rows.length === 0) {
@@ -5029,46 +5055,38 @@ async function checkEra2MigrationIfNeeded() {
   if (!isCloudConfigured() || !state.sessionToken) return false;
   const res = await fetchHallOfFame(state.sessionToken);
   if (!res.ok || !res.era1_closed || (res.active_era || 1) < 2) return false;
-  if (!res.me?.exists) {
-    if ((state.accountEra || 1) < res.active_era) {
-      state.accountEra = res.active_era;
+  if (!res.me?.exists || !res.me?.needs_era2_migration) {
+    if ((state.accountEra || 1) < (res.active_era || 2)) {
+      state.accountEra = res.active_era || 2;
       saveState(state, true);
     }
     return false;
   }
-  if ((res.me.account_era || 1) >= 2 && !res.me.needs_era2_migration) {
-    if ((state.accountEra || 1) < res.me.account_era) {
-      state.accountEra = res.me.account_era;
-      saveState(state, true);
-    }
-    return false;
-  }
-  if ((state.accountEra || 1) >= 2 && !res.me?.needs_era2_migration) return false;
 
-  const isPioneer = Boolean(res.me?.era1_pioneer || (state.accountEra || 1) === 1);
+  const isPioneer = Boolean(res.me?.era1_pioneer);
   const bannerImg = resolveAsset('assets/images/era1_banner.jpg');
 
   openModal(`
     <div class="modal-box" style="text-align:center;max-height:86vh;overflow-y:auto;">
       <div style="position:relative;border-radius:14px;overflow:hidden;border:1.5px solid #facc15;margin-bottom:12px;aspect-ratio:16/9;">
-        <img src="${bannerImg}" alt="Era 1 Encerrada" style="width:100%;height:100%;object-fit:cover;display:block;" />
+        <img src="${bannerImg}" alt="Expansão Era 2" style="width:100%;height:100%;object-fit:cover;display:block;" />
         <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(2,6,23,0.1) 30%,rgba(9,13,22,0.92) 100%);"></div>
         <div style="position:absolute;bottom:10px;left:10px;right:10px;">
-          <div style="font-size:10px;font-weight:900;color:#fde047;letter-spacing:1px;">A ERA 2 COMEÇOU!</div>
-          <div style="font-size:17px;font-weight:900;color:#fff;">Bem-vindo à Nova Era</div>
+          <div style="font-size:10px;font-weight:900;color:#fde047;letter-spacing:1px;">EXPANSÃO ERA 2 (SEM RESET!)</div>
+          <div style="font-size:17px;font-weight:900;color:#fff;">Presente de Pioneiro da Era 1</div>
         </div>
       </div>
       <p style="font-size:12px;color:#cbd5e1;line-height:1.5;margin-bottom:10px;">
-        A <strong>Era 1</strong> foi encerrada e o Top 20 foi eternizado no <strong>Hall da Fama</strong>!
+        Sua conta, heróis, níveis e progresso continuam <strong>100% intactos</strong>! Resgate seu presente por jogar desde a Era 1:
       </p>
       <div style="background:#0f172a;border:1.5px solid rgba(250,204,21,0.45);border-radius:12px;padding:11px;margin-bottom:12px;text-align:left;font-size:11px;color:#e2e8f0;line-height:1.6;">
-        <div style="font-weight:900;color:#fde047;margin-bottom:4px;">Seu Kit do Pioneiro da Era 1:</div>
+        <div style="font-weight:900;color:#fde047;margin-bottom:4px;">Seu Presente do Pioneiro:</div>
         <div>• <strong>1 Personagem 6★ Mítico gratuito</strong> (sorteio justo com chance igual)</div>
         <div>• Presente <strong>"Jogador da Era 1"</strong>: +1.500 Diamantes e +5.000 Ouro</div>
-        <div>• Selo exclusivo <strong>Jogador da Era 1</strong> no Ranking da Era 2</div>
+        <div>• Selo exclusivo <strong>Jogador da Era 1</strong> no Ranking</div>
       </div>
       <button class="btn btn-gold" id="btn-claim-era2" style="width:100%;padding:12px;font-size:13px;">
-        Resgatar Kit do Pioneiro e Entrar na Era 2
+        Resgatar Presente da Era 2
       </button>
     </div>
   `, false);
@@ -5079,7 +5097,7 @@ async function checkEra2MigrationIfNeeded() {
     const claimRes = await claimEra2PioneerKit(state.sessionToken);
     if (!claimRes.ok) {
       btn.disabled = false;
-      showToast(claimRes.error || 'Erro ao iniciar Era 2.', 'error');
+      showToast(claimRes.error || 'Erro ao resgatar presente.', 'error');
       return;
     }
     const migrated = applyEra2PioneerReset(state, isPioneer);
@@ -5093,16 +5111,16 @@ async function checkEra2MigrationIfNeeded() {
       const c = migrated.pioneerChar;
       openModal(`
         <div class="modal-box" style="text-align:center;">
-          <h3 style="color:#fde047;margin-bottom:8px;">Kit do Pioneiro Recebido!</h3>
+          <h3 style="color:#fde047;margin-bottom:8px;">Presente do Pioneiro Recebido!</h3>
           <div class="col-card rarity-6" style="width:110px;height:110px;margin:0 auto 10px;border-radius:16px;">
             <div class="img-clip"><img class="face-focus" src="${resolveAsset(c.img)}" alt="${c.name}" style="${faceStyle(c, 1.32)}" /></div>
           </div>
           <div style="font-size:16px;font-weight:900;color:#fff;">${c.name}</div>
           <div style="font-size:12px;color:#fde047;margin-bottom:8px;">${starsStr(6)} Mítico Gratuito da Era 1</div>
           <div style="font-size:11px;color:#cbd5e1;margin-bottom:12px;">
-            + Presente <strong>Jogador da Era 1</strong> (+${fmt(migrated.bonusGems)} Diamantes e +${fmt(migrated.bonusGold)}G)!
+            + Presente <strong>Jogador da Era 1</strong> (+${fmt(migrated.bonusGems)} Diamantes e +${fmt(migrated.bonusGold)}G)! Toda a sua coleção foi preservada.
           </div>
-          <button class="btn btn-primary" id="btn-era2-go" style="width:100%;">Começar Era 2!</button>
+          <button class="btn btn-primary" id="btn-era2-go" style="width:100%;">Continuar jogando!</button>
         </div>
       `);
       document.getElementById('btn-era2-go').onclick = () => { closeModal(); renderScreen(); };

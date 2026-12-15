@@ -372,7 +372,6 @@ begin
         from aw_saves
        where name_confirmed = true
          and flagged = false
-         and account_era = v_active_era
          and (pvp_wins > 0 or pvp_losses > 0 or pvp_mmr <> 1000)
        order by pvp_mmr desc, team_power desc, updated_at asc
        limit 3
@@ -532,12 +531,11 @@ begin
     v_extra := case when v_me.arena_extra_date = v_today then coalesce(v_me.arena_extra_bought, 0) else 0 end;
     v_tickets_left := greatest(0, 6 + v_extra - v_used);
 
-    if v_me.name_confirmed and not v_me.flagged and v_me.account_era = v_active_era then
+    if v_me.name_confirmed and not v_me.flagged then
       select count(*) + 1 into v_my_rank
         from aw_saves
        where name_confirmed = true
          and flagged = false
-         and account_era = v_active_era
          and (pvp_mmr > v_me.pvp_mmr or (pvp_mmr = v_me.pvp_mmr and team_power > v_me.team_power));
     end if;
   end if;
@@ -556,7 +554,7 @@ begin
       coalesce(era1_pioneer, false) as era1_pioneer,
       (session_token = p_token) as is_me
     from aw_saves
-    where name_confirmed = true and flagged = false and account_era = v_active_era
+    where name_confirmed = true and flagged = false
     order by pvp_mmr desc, team_power desc, updated_at asc
     limit 20
   ) t;
@@ -575,7 +573,6 @@ begin
     from aw_saves
     where name_confirmed = true
       and flagged = false
-      and account_era = v_active_era
       and pvp_opt_out = false
       and session_token <> p_token
       and jsonb_typeof(team_snapshot) = 'array'
@@ -903,13 +900,13 @@ begin
       'account_era', case when v_has_me then v_me.account_era else v_cfg.active_era end,
       'era1_pioneer', case when v_has_me then v_me.era1_pioneer else false end,
       'pioneer_kit_claimed', case when v_has_me then v_me.pioneer_kit_claimed else false end,
-      'needs_era2_migration', (v_cfg.active_era >= 2 and v_has_me and v_me.account_era < 2)
+      'needs_era2_migration', (v_cfg.active_era >= 2 and v_has_me and v_me.era1_pioneer and not v_me.pioneer_kit_claimed)
     )
   );
 end;
 $$;
 
--- Resgata migracao para Era 2 e libera Kit do Pioneiro (somente quando active_era >= 2)
+-- Resgata Presente do Pioneiro da Era 2 SEM RESETAR A CONTA (mantem todo o progresso intacto)
 create or replace function public.aw_claim_pioneer_kit(
   p_token text
 )
@@ -936,16 +933,13 @@ begin
     return jsonb_build_object('ok', false, 'error', 'Conta nao encontrada na nuvem.');
   end if;
 
-  if v_me.pioneer_kit_claimed and v_me.account_era >= 2 then
-    return jsonb_build_object('ok', false, 'error', 'Kit do Pioneiro ja foi resgatado.');
+  if v_me.pioneer_kit_claimed then
+    return jsonb_build_object('ok', false, 'error', 'Presente do Pioneiro ja foi resgatado.');
   end if;
 
   update aw_saves
      set account_era = 2,
          pioneer_kit_claimed = true,
-         pvp_mmr = 1000,
-         pvp_wins = 0,
-         pvp_losses = 0,
          updated_at = now() - interval '2 seconds'
    where session_token = p_token;
 
@@ -958,7 +952,7 @@ end;
 $$;
 
 -- FUNCAO ADMINISTRATIVA (NAO EXPOSTA AO CLIENTE / ANON):
--- Rode manualmente no SQL Editor quando quiser encerrar a Era 1 e inaugurar a Era 2:
+-- Inaugura a Era 2 como EXPANSAO (sem resetar contas!), eterniza Top 20 no Hall da Fama e libera Presente do Pioneiro:
 --   select public.aw_close_era_1();
 create or replace function public.aw_close_era_1()
 returns jsonb
@@ -970,70 +964,60 @@ declare
   v_cfg aw_game_config%rowtype;
   v_rec record;
   v_rank integer := 0;
-  v_next_season integer := 1;
+  v_existing_hof integer := 0;
 begin
   select * into v_cfg from aw_game_config where id = 1;
   if found and v_cfg.era1_closed then
-    return jsonb_build_object('ok', false, 'message', 'Era 1 ja foi encerrada anteriormente.');
+    return jsonb_build_object('ok', false, 'message', 'Era 2 ja esta ativa.');
   end if;
 
-  delete from aw_era_hall_of_fame where era_number = 1;
+  -- Preserva o Hall da Fama da Era 1 caso ja tenha sido gravado anteriormente
+  select count(*) into v_existing_hof from aw_era_hall_of_fame where era_number = 1;
+  if v_existing_hof = 0 then
+    for v_rec in
+      select
+        player_name,
+        pvp_mmr,
+        team_power,
+        coalesce((save_data->'underworldBoss'->>'level')::integer, 1) as uw_lv,
+        coalesce((save_data->>'prestigeResets')::integer, 0) as p_resets,
+        pvp_wins,
+        pvp_losses,
+        team_snapshot
+      from aw_saves
+      where name_confirmed = true and flagged = false
+      order by pvp_mmr desc, team_power desc, updated_at asc
+      limit 20
+    loop
+      v_rank := v_rank + 1;
+      insert into aw_era_hall_of_fame (
+        era_number, rank_pos, player_name, pvp_mmr, team_power,
+        underworld_level, prestige_resets, pvp_wins, pvp_losses, team_snapshot
+      ) values (
+        1, v_rank, v_rec.player_name, v_rec.pvp_mmr, v_rec.team_power,
+        v_rec.uw_lv, v_rec.p_resets, v_rec.pvp_wins, v_rec.pvp_losses, v_rec.team_snapshot
+      );
+    end loop;
+  else
+    v_rank := v_existing_hof;
+  end if;
 
-  for v_rec in
-    select
-      player_name,
-      pvp_mmr,
-      team_power,
-      coalesce((save_data->'underworldBoss'->>'level')::integer, 1) as uw_lv,
-      coalesce((save_data->>'prestigeResets')::integer, 0) as p_resets,
-      pvp_wins,
-      pvp_losses,
-      team_snapshot
-    from aw_saves
-    where name_confirmed = true and flagged = false
-    order by pvp_mmr desc, team_power desc, updated_at asc
-    limit 20
-  loop
-    v_rank := v_rank + 1;
-    insert into aw_era_hall_of_fame (
-      era_number, rank_pos, player_name, pvp_mmr, team_power,
-      underworld_level, prestige_resets, pvp_wins, pvp_losses, team_snapshot
-    ) values (
-      1, v_rank, v_rec.player_name, v_rec.pvp_mmr, v_rec.team_power,
-      v_rec.uw_lv, v_rec.p_resets, v_rec.pvp_wins, v_rec.pvp_losses, v_rec.team_snapshot
-    );
-  end loop;
-
+  -- Marca jogadores atuais como Pioneiros da Era 1 SEM apagar time, MMR ou progresso
   update aw_saves
      set era1_pioneer = true,
-         pioneer_kit_claimed = false,
-         pvp_mmr = 1000,
-         pvp_wins = 0,
-         pvp_losses = 0,
-         team_power = 0,
-         team_snapshot = '[]'::jsonb
+         account_era = 2
    where session_token is not null;
-
-  update aw_seasons
-     set closed = true
-   where closed = false;
-
-  select coalesce(max(season_number), 0) + 1 into v_next_season from aw_seasons;
-  insert into aw_seasons (season_number, started_at, ends_at, closed, banner_index)
-  values (v_next_season, now(), now() + interval '5 days', false, 0);
 
   update aw_game_config
      set active_era = 2,
          era1_closed = true,
-         era1_closed_at = now()
+         era1_closed_at = coalesce(era1_closed_at, now())
    where id = 1;
 
   return jsonb_build_object(
     'ok', true,
     'hall_of_fame_saved', v_rank,
-    'active_era', 2,
-    'new_season', v_next_season,
-    'banner_index', 0
+    'active_era', 2
   );
 end;
 $$;

@@ -2,7 +2,7 @@
 // ANIME WARLORDS — UI & Screen Controller
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=94';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=95';
 import {
   loadState, saveState, resetSave, sanitizeLoadedState, sanitizePlayerName, buildTeamSnapshot, xpForNextLevel, tickEnergy,
   getCharStats, getPvpCharStats, getPvpPrestigeMult, getPvpTeamPower, getLevelUpCost, getMultiLevelUpCost, getMaxAffordableLevels, getTeamPower, getElementMultiplier,
@@ -15,7 +15,7 @@ import {
   getPrestigeDamageMult, getPrestigeResetCost, getScaledStage, performPrestigeReset, getCharCooldown,
   getUnderworldBossState, completeUnderworldVictory,
   getBossWagerConfig, chargeBossWager, grantBossWagerReward, applyEra2PioneerReset, rollLyraD20
-} from './game.js?v=94';
+} from './game.js?v=95';
 import { sfx } from './sfx.js?v=33';
 import { ICONS, elIcon } from './icons.js?v=71';
 import { loadAssetBundle, hydrateGameAssets, resolveAsset } from './assets.js?v=33';
@@ -25,7 +25,7 @@ import {
   updateCloudTeamMeta, setCloudPlayerName, fetchArenaHub,
   arenaTicketAction, reportPvpResult, claimSeasonReward, setPvpOptOut,
   fetchHallOfFame, claimEra2PioneerKit
-} from './cloud.js?v=94';
+} from './cloud.js?v=95';
 import { initAmbientVfx, setVfxTheme } from './vfx.js?v=88';
 
 let state = loadState();
@@ -601,7 +601,7 @@ function renderGacha() {
   const curIcon = ICONS.gem;
   const curBalance = state.gems;
 
-  const showcaseIds = isGem ? ['elena_ascended', 'britta', 'seraphina'] : ['ren', 'kuro', 'ignis'];
+  const showcaseIds = isGem ? ['lyra', 'dante', 'hikari'] : ['ren', 'kuro', 'ignis'];
   const showcaseHtml = showcaseIds.map(id => {
     const c = CHAR_MAP[id];
     return `
@@ -625,7 +625,7 @@ function renderGacha() {
       <div class="gacha-showcase-info">
         <span class="gacha-showcase-pill">${isGem ? 'DESTAQUE MÍTICO 6★ • VOZ JP' : 'RECRUTAMENTO ÉPICO 4★'}</span>
         <div style="font-size:15px;font-weight:900;color:#fff;text-shadow:0 2px 8px #000;">
-          ${isGem ? 'Elena Ascendida • Britta • Seraphina &amp; +5 Míticos' : 'Ren • Kuro • Ignis &amp; Heróis Clássicos'}
+          ${isGem ? 'Lyra • Dante • Hikari &amp; +5 Míticos' : 'Ren • Kuro • Ignis &amp; Heróis Clássicos'}
         </div>
       </div>
     </div>
@@ -666,8 +666,8 @@ function renderGacha() {
             : '<span class="banner-tag">10x GARANTE 3★</span><span class="banner-tag">ÓTIMO PARA FUSÃO</span>'
           }
         </div>
-        <h3>${isGem ? 'Ascensão da Alvorada' : 'Recrutamento da Guilda'}</h3>
-        <p>${isGem ? 'Invoque Elena Ascendida, Britta, Seraphina (6★ Míticas) e os campeões mais raros do reino!' : 'Mais barato em diamantes para colecionar e fundir garotas de 1★ a 4★!'}</p>
+        <h3>${isGem ? 'Chama do Destino' : 'Recrutamento da Guilda'}</h3>
+        <p>${isGem ? 'Invoque Lyra (6★ com dado d20), Dante, Hikari e os campeões mais raros da Era 2!' : 'Mais barato em diamantes para colecionar e fundir garotas de 1★ a 4★!'}</p>
 
         <div class="banner-art-row">${showcaseHtml}</div>
 
@@ -4705,7 +4705,11 @@ async function bootApp() {
       }
     } else if (syncRes.not_found) {
       // First time backing up this account to the cloud
-      await pushCloudSave(state);
+      const pushRes = await pushCloudSave(state);
+      if (pushRes?.ok && pushRes.account_era && (state.accountEra || 1) !== pushRes.account_era) {
+        state.accountEra = pushRes.account_era;
+        saveState(state, true);
+      }
     }
   }
 
@@ -4790,6 +4794,20 @@ async function checkEra2MigrationIfNeeded() {
   if (!isCloudConfigured() || !state.sessionToken) return false;
   const res = await fetchHallOfFame(state.sessionToken);
   if (!res.ok || !res.era1_closed || (res.active_era || 1) < 2) return false;
+  if (!res.me?.exists) {
+    if ((state.accountEra || 1) < res.active_era) {
+      state.accountEra = res.active_era;
+      saveState(state, true);
+    }
+    return false;
+  }
+  if ((res.me.account_era || 1) >= 2 && !res.me.needs_era2_migration) {
+    if ((state.accountEra || 1) < res.me.account_era) {
+      state.accountEra = res.me.account_era;
+      saveState(state, true);
+    }
+    return false;
+  }
   if ((state.accountEra || 1) >= 2 && !res.me?.needs_era2_migration) return false;
 
   const isPioneer = Boolean(res.me?.era1_pioneer || (state.accountEra || 1) === 1);
@@ -4832,6 +4850,7 @@ async function checkEra2MigrationIfNeeded() {
     const migrated = applyEra2PioneerReset(state, isPioneer);
     state = migrated.state;
     await pushCloudSave(state);
+    await updateCloudTeamMeta(state.sessionToken, getTeamPower(state), buildTeamSnapshot(state));
     sfx.victory();
     updateHUD();
     renderScreen();

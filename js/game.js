@@ -2,8 +2,8 @@
 // ANIME WARLORDS — State, Gacha & Mechanics
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS, STELLAR_BANNER_6STAR_IDS } from './data.js?v=97';
-import { generateSessionToken, generateTransferCode, scheduleCloudSave, updateCloudTeamMeta } from './cloud.js?v=97';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS, STELLAR_BANNER_6STAR_IDS } from './data.js?v=98';
+import { generateSessionToken, generateTransferCode, scheduleCloudSave, updateCloudTeamMeta } from './cloud.js?v=98';
 
 const SAVE_KEY = 'anime_warlords_save_v1';
 const ENERGY_REGEN_SECONDS = 25; // Fast & fun regen (1 energy every 25s)
@@ -1108,49 +1108,37 @@ export function grantBossWagerReward(state, tier, chosenCharId = null) {
 }
 
 // ==========================================
-// MIGRACAO ERA 1 -> ERA 2 (KIT DO PIONEIRO)
+// PRESENTE DO PIONEIRO DA ERA 2 (SEM RESETAR A CONTA!)
 // ==========================================
 export function applyEra2PioneerReset(state, isPioneer = true) {
-  const keptToken = state.sessionToken;
-  const keptCode = state.transferCode;
-  const keptName = state.playerName;
-  const keptConfirmed = state.nameConfirmed;
-  const keptUpdate = state.lastSeenUpdate;
-  const keptRev = state.cloudRevision || 0;
-
-  const fresh = createInitialState();
-  fresh.sessionToken = keptToken;
-  fresh.transferCode = keptCode;
-  fresh.playerName = keptName;
-  fresh.nameConfirmed = keptConfirmed;
-  fresh.lastSeenUpdate = keptUpdate;
-  fresh.cloudRevision = keptRev;
-  fresh.accountEra = 2;
+  state.accountEra = 2;
 
   let pioneerChar = null;
   let bonusGems = 0;
   let bonusGold = 0;
 
   if (isPioneer) {
-    fresh.era1Pioneer = true;
-    fresh.pioneerBadge = 'Jogador da Era 1';
-    // Fair random 6★ Mythic (exact equal probability across all 6★ heroes)
+    state.era1Pioneer = true;
+    state.pioneerBadge = 'Jogador da Era 1';
+    // Fair random 6★ Mythic (exact equal probability across all 6★ heroes) - KEEPS ALL EXISTING PROGRESS!
     const mythics = CHARACTERS.filter(c => c.rarity === 6);
     pioneerChar = mythics[Math.floor(Math.random() * mythics.length)];
     if (pioneerChar) {
-      fresh.owned[pioneerChar.id] = { count: 1, level: 1, awake: 0 };
-      fresh.team = [pioneerChar.id, 'hana', 'mio'];
-      fresh.featuredId = pioneerChar.id;
+      if (state.owned[pioneerChar.id]) {
+        state.owned[pioneerChar.id].count = (state.owned[pioneerChar.id].count || 1) + 1;
+      } else {
+        state.owned[pioneerChar.id] = { count: 1, level: 1, awake: 0 };
+        if (state.team.length < 4) state.team.push(pioneerChar.id);
+      }
     }
-    // Presente "Jogador da Era 1"
     bonusGems = 1500;
     bonusGold = 5000;
-    fresh.gems += bonusGems;
-    fresh.gold += bonusGold;
+    state.gems = (state.gems || 0) + bonusGems;
+    state.gold = (state.gold || 0) + bonusGold;
   }
 
-  saveState(fresh);
-  return { state: fresh, pioneerChar, bonusGems, bonusGold };
+  saveState(state);
+  return { state, pioneerChar, bonusGems, bonusGold };
 }
 
 

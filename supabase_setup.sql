@@ -1032,3 +1032,351 @@ update public.aw_saves
        flag_reason = null
  where flagged = true
    and flag_reason in ('initial_state_anomaly', 'gems_jump_anomaly', 'underworld_jump_anomaly', 'prestige_jump_anomaly');
+
+-- ============================================================
+-- CHEFE MUNDIAL COOPERATIVO (HP GLOBAL 100M+, DURACAO 5 DIAS)
+-- ============================================================
+
+create table if not exists public.aw_world_boss_events (
+  id serial primary key,
+  boss_name text not null default 'Astralys, Dragao Estelar',
+  boss_tier integer not null default 1,
+  max_hp bigint not null default 100000000,
+  current_hp bigint not null default 100000000,
+  kills integer not null default 0,
+  total_damage_dealt bigint not null default 0,
+  started_at timestamptz not null default now(),
+  ends_at timestamptz not null default (now() + interval '5 days'),
+  active boolean not null default true
+);
+alter table public.aw_world_boss_events enable row level security;
+
+create table if not exists public.aw_world_boss_damage (
+  event_id integer not null references public.aw_world_boss_events(id) on delete cascade,
+  session_token text not null,
+  player_name text not null default 'Comandante',
+  total_damage bigint not null default 0,
+  best_hit bigint not null default 0,
+  attacks_used_today integer not null default 0,
+  attacks_date date,
+  claimed_milestones integer[] not null default '{}',
+  updated_at timestamptz not null default now(),
+  primary key (event_id, session_token)
+);
+alter table public.aw_world_boss_damage enable row level security;
+create index if not exists idx_aw_wb_dmg_rank on public.aw_world_boss_damage (event_id, total_damage desc);
+
+-- Garante que exista um primeiro evento de 5 dias com 100.000.000 de HP ao rodar o script
+insert into public.aw_world_boss_events (boss_name, boss_tier, max_hp, current_hp, kills, started_at, ends_at, active)
+select 'Astralys, Dragao Estelar', 1, 100000000, 100000000, 0, now(), now() + interval '5 days', true
+where not exists (select 1 from public.aw_world_boss_events);
+
+-- Consulta hub completo do Chefe Mundial (status 5 dias, HP global, Top 10 de dano, ataques diarios e baus)
+create or replace function public.aw_get_world_boss_hub(
+  p_token text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_ev aw_world_boss_events%rowtype;
+  v_me aw_world_boss_damage%rowtype;
+  v_has_me boolean := false;
+  v_today date := (now() at time zone 'America/Sao_Paulo')::date;
+  v_used_today integer := 0;
+  v_attacks_left integer := 3;
+  v_my_rank integer := null;
+  v_top10 jsonb := '[]'::jsonb;
+  v_is_ended boolean := false;
+  v_progress_pct numeric := 0;
+begin
+  select * into v_ev from aw_world_boss_events order by id desc limit 1;
+  if not found then
+    insert into aw_world_boss_events (boss_name, boss_tier, max_hp, current_hp, kills, started_at, ends_at, active)
+    values ('Astralys, Dragao Estelar', 1, 100000000, 100000000, 0, now(), now() + interval '5 days', true)
+    returning * into v_ev;
+  end if;
+
+  v_is_ended := (now() >= v_ev.ends_at) or (not v_ev.active);
+  if v_ev.kills > 0 then
+    v_progress_pct := 100;
+  elsif v_ev.max_hp > 0 then
+    v_progress_pct := least(100, greatest(0, round(((v_ev.max_hp - v_ev.current_hp)::numeric / v_ev.max_hp::numeric) * 100, 2)));
+  end if;
+
+  if p_token is not null and p_token ~ '^[a-fA-F0-9]{32}$' then
+    select * into v_me
+      from aw_world_boss_damage
+     where event_id = v_ev.id
+       and session_token = p_token;
+    v_has_me := found;
+    if v_has_me then
+      v_used_today := case when v_me.attacks_date = v_today then coalesce(v_me.attacks_used_today, 0) else 0 end;
+      v_attacks_left := greatest(0, 3 - v_used_today);
+      if v_me.total_damage > 0 then
+        select count(*) + 1 into v_my_rank
+          from aw_world_boss_damage
+         where event_id = v_ev.id
+           and total_damage > v_me.total_damage;
+      end if;
+    end if;
+  end if;
+
+  select coalesce(jsonb_agg(row_to_json(t)), '[]'::jsonb) into v_top10
+  from (
+    select
+      row_number() over (order by total_damage desc, updated_at asc) as rank,
+      player_name,
+      total_damage,
+      best_hit,
+      (session_token = p_token) as is_me
+    from aw_world_boss_damage
+    where event_id = v_ev.id and total_damage > 0
+    order by total_damage desc, updated_at asc
+    limit 10
+  ) t;
+
+  return jsonb_build_object(
+    'ok', true,
+    'event', jsonb_build_object(
+      'id', v_ev.id,
+      'boss_name', v_ev.boss_name,
+      'boss_tier', v_ev.boss_tier,
+      'max_hp', v_ev.max_hp,
+      'current_hp', v_ev.current_hp,
+      'kills', v_ev.kills,
+      'total_damage_dealt', v_ev.total_damage_dealt,
+      'progress_pct', v_progress_pct,
+      'started_at', v_ev.started_at,
+      'ends_at', v_ev.ends_at,
+      'server_now', now(),
+      'is_ended', v_is_ended
+    ),
+    'me', jsonb_build_object(
+      'participated', (v_has_me and coalesce(v_me.total_damage, 0) > 0),
+      'total_damage', case when v_has_me then v_me.total_damage else 0 end,
+      'best_hit', case when v_has_me then v_me.best_hit else 0 end,
+      'rank', v_my_rank,
+      'attacks_left', case when v_is_ended then 0 else v_attacks_left end,
+      'attacks_max', 3,
+      'claimed_milestones', case when v_has_me then to_jsonb(coalesce(v_me.claimed_milestones, '{}'::integer[])) else '[]'::jsonb end
+    ),
+    'top10', v_top10
+  );
+end;
+$$;
+
+-- Registra ataque no Chefe Mundial (ate 3/dia durante os 5 dias; aumenta HP toda vez que o servidor derrotar)
+create or replace function public.aw_report_world_boss_attack(
+  p_token text,
+  p_damage bigint
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_ev aw_world_boss_events%rowtype;
+  v_save aw_saves%rowtype;
+  v_me aw_world_boss_damage%rowtype;
+  v_today date := (now() at time zone 'America/Sao_Paulo')::date;
+  v_used integer := 0;
+  v_dmg bigint := least(500000000, greatest(0, coalesce(p_damage, 0)));
+  v_name text := 'Comandante';
+  v_killed boolean := false;
+  v_new_hp bigint;
+  v_new_max bigint;
+  v_new_tier integer;
+  v_new_kills integer;
+begin
+  if p_token is null or p_token !~ '^[a-fA-F0-9]{32}$' then
+    return jsonb_build_object('ok', false, 'error', 'Token invalido.');
+  end if;
+
+  select * into v_ev from aw_world_boss_events order by id desc limit 1 for update;
+  if not found then
+    return jsonb_build_object('ok', false, 'error', 'Nenhum evento do Chefe Mundial ativo.');
+  end if;
+  if now() >= v_ev.ends_at or not v_ev.active then
+    return jsonb_build_object('ok', false, 'ended', true, 'error', 'O periodo de 5 dias deste Chefe Mundial ja encerrou.');
+  end if;
+
+  select * into v_save from aw_saves where session_token = p_token;
+  if found and coalesce(v_save.player_name, '') <> '' then
+    v_name := v_save.player_name;
+  end if;
+
+  select * into v_me
+    from aw_world_boss_damage
+   where event_id = v_ev.id
+     and session_token = p_token
+     for update;
+
+  if found then
+    v_used := case when v_me.attacks_date = v_today then coalesce(v_me.attacks_used_today, 0) else 0 end;
+    if v_used >= 3 then
+      return jsonb_build_object('ok', false, 'error', 'Voce ja usou seus 3 ataques diarios no Chefe Mundial.');
+    end if;
+    update aw_world_boss_damage
+       set player_name = v_name,
+           total_damage = total_damage + v_dmg,
+           best_hit = greatest(best_hit, v_dmg),
+           attacks_used_today = v_used + 1,
+           attacks_date = v_today,
+           updated_at = now()
+     where event_id = v_ev.id
+       and session_token = p_token;
+  else
+    insert into aw_world_boss_damage (event_id, session_token, player_name, total_damage, best_hit, attacks_used_today, attacks_date, updated_at)
+    values (v_ev.id, p_token, v_name, v_dmg, v_dmg, 1, v_today, now());
+    v_used := 0;
+  end if;
+
+  v_new_hp := v_ev.current_hp - v_dmg;
+  v_new_max := v_ev.max_hp;
+  v_new_tier := v_ev.boss_tier;
+  v_new_kills := v_ev.kills;
+
+  if v_new_hp <= 0 then
+    v_killed := true;
+    v_new_kills := v_ev.kills + 1;
+    v_new_tier := v_ev.boss_tier + 1;
+    -- Toda vez que o servidor derrota o Dragao Estelar, ele renasce com +65% de HP maximo!
+    v_new_max := round(v_ev.max_hp::numeric * 1.65)::bigint;
+    v_new_hp := v_new_max;
+  end if;
+
+  update aw_world_boss_events
+     set current_hp = v_new_hp,
+         max_hp = v_new_max,
+         boss_tier = v_new_tier,
+         kills = v_new_kills,
+         total_damage_dealt = total_damage_dealt + v_dmg
+   where id = v_ev.id;
+
+  return jsonb_build_object(
+    'ok', true,
+    'damage_recorded', v_dmg,
+    'killed_boss', v_killed,
+    'boss_tier', v_new_tier,
+    'kills', v_new_kills,
+    'current_hp', v_new_hp,
+    'max_hp', v_new_max,
+    'attacks_left', greatest(0, 3 - (v_used + 1))
+  );
+end;
+$$;
+
+-- Resgata bau cooperativo (25%, 50%, 75%, 100%) - liberado para qualquer participante do evento
+create or replace function public.aw_claim_world_boss_milestone(
+  p_token text,
+  p_milestone integer
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_ev aw_world_boss_events%rowtype;
+  v_me aw_world_boss_damage%rowtype;
+  v_pct numeric := 0;
+  v_gems integer := 0;
+  v_gold bigint := 0;
+begin
+  if p_token is null or p_token !~ '^[a-fA-F0-9]{32}$' then
+    return jsonb_build_object('ok', false, 'error', 'Token invalido.');
+  end if;
+  if p_milestone not in (25, 50, 75, 100) then
+    return jsonb_build_object('ok', false, 'error', 'Meta invalida.');
+  end if;
+
+  select * into v_ev from aw_world_boss_events order by id desc limit 1;
+  if not found then
+    return jsonb_build_object('ok', false, 'error', 'Evento nao encontrado.');
+  end if;
+
+  if v_ev.kills > 0 then
+    v_pct := 100;
+  elsif v_ev.max_hp > 0 then
+    v_pct := ((v_ev.max_hp - v_ev.current_hp)::numeric / v_ev.max_hp::numeric) * 100;
+  end if;
+
+  if v_pct < p_milestone then
+    return jsonb_build_object('ok', false, 'error', 'O servidor ainda nao atingiu esta meta de dano.');
+  end if;
+
+  select * into v_me
+    from aw_world_boss_damage
+   where event_id = v_ev.id
+     and session_token = p_token
+     for update;
+
+  if not found or v_me.total_damage <= 0 then
+    return jsonb_build_object('ok', false, 'error', 'Ataque o Chefe Mundial pelo menos 1 vez para participar dos premios.');
+  end if;
+
+  if p_milestone = any(coalesce(v_me.claimed_milestones, '{}'::integer[])) then
+    return jsonb_build_object('ok', false, 'error', 'Bau ja resgatado neste evento.');
+  end if;
+
+  v_gems := case p_milestone when 25 then 250 when 50 then 400 when 75 then 650 else 1200 end;
+  v_gold := case p_milestone when 25 then 50000 when 50 then 120000 when 75 then 250000 else 500000 end;
+
+  update aw_world_boss_damage
+     set claimed_milestones = array_append(coalesce(claimed_milestones, '{}'::integer[]), p_milestone),
+         updated_at = now()
+   where event_id = v_ev.id
+     and session_token = p_token;
+
+  return jsonb_build_object(
+    'ok', true,
+    'milestone', p_milestone,
+    'gems', v_gems,
+    'gold', v_gold
+  );
+end;
+$$;
+
+-- Funcao administrativa para iniciar um novo ciclo de 5 dias do Chefe Mundial quando quiser:
+--   select public.aw_start_next_world_boss();
+create or replace function public.aw_start_next_world_boss()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_prev aw_world_boss_events%rowtype;
+  v_next_tier integer := 1;
+  v_next_hp bigint := 100000000;
+  v_new aw_world_boss_events%rowtype;
+begin
+  select * into v_prev from aw_world_boss_events order by id desc limit 1;
+  if found then
+    update aw_world_boss_events set active = false where id = v_prev.id;
+    v_next_tier := greatest(1, v_prev.boss_tier);
+    v_next_hp := greatest(100000000, v_prev.max_hp);
+  end if;
+
+  insert into aw_world_boss_events (boss_name, boss_tier, max_hp, current_hp, kills, started_at, ends_at, active)
+  values ('Astralys, Dragao Estelar', v_next_tier, v_next_hp, v_next_hp, 0, now(), now() + interval '5 days', true)
+  returning * into v_new;
+
+  return jsonb_build_object(
+    'ok', true,
+    'event_id', v_new.id,
+    'boss_tier', v_new.boss_tier,
+    'max_hp', v_new.max_hp,
+    'ends_at', v_new.ends_at
+  );
+end;
+$$;
+
+revoke all on function public.aw_start_next_world_boss() from public, anon, authenticated;
+grant execute on function public.aw_get_world_boss_hub(text) to anon, authenticated;
+grant execute on function public.aw_report_world_boss_attack(text, bigint) to anon, authenticated;
+grant execute on function public.aw_claim_world_boss_milestone(text, integer) to anon, authenticated;

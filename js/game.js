@@ -2,8 +2,8 @@
 // ANIME WARLORDS — State, Gacha & Mechanics
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=91';
-import { generateSessionToken, generateTransferCode, scheduleCloudSave, updateCloudTeamMeta } from './cloud.js?v=91';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=94';
+import { generateSessionToken, generateTransferCode, scheduleCloudSave, updateCloudTeamMeta } from './cloud.js?v=94';
 
 const SAVE_KEY = 'anime_warlords_save_v1';
 const ENERGY_REGEN_SECONDS = 25; // Fast & fun regen (1 energy every 25s)
@@ -13,6 +13,9 @@ export function createInitialState() {
     playerName: 'Comandante',
     nameConfirmed: false,
     lastSeenUpdate: '',
+    accountEra: 1,
+    era1Pioneer: false,
+    pioneerBadge: '',
     sessionToken: generateSessionToken(),
     transferCode: generateTransferCode(),
     cloudRevision: 0,
@@ -94,6 +97,7 @@ export function sanitizeLoadedState(parsed) {
     merged.underworldBoss.kills = Math.max(0, Number(merged.underworldBoss.kills) || 0);
   }
   if (typeof merged.prestigeResets !== 'number' || merged.prestigeResets < 0) merged.prestigeResets = 0;
+  merged.maxEnergy = Math.min(MAX_ENERGY_CAP, Math.max(30, 30 + ((merged.level || 1) - 1) * 3));
   // Auto-unlock next stage/chapter if player already cleared previous cap (e.g. 1-10 -> 2-1)
   const maxCleared = (merged.clearedStages || []).reduce((m, id) => Math.max(m, Number(id) || 0), 0);
   if (maxCleared >= (merged.maxUnlockedStage || 1) && maxCleared < STAGES.length) {
@@ -157,9 +161,12 @@ export function resetSave() {
   return createInitialState();
 }
 
-// XP curve
+// XP curve (smooth early game Lv.1-10, steeper mid/late game to prevent infinite energy loops)
+export const MAX_ENERGY_CAP = 220;
+export const LEVELUP_ENERGY_BONUS = 20;
+
 export function xpForNextLevel(level) {
-  return Math.floor(80 * Math.pow(level, 1.35));
+  return Math.floor(80 * Math.pow(level, 1.35) + Math.pow(Math.max(0, level - 10), 2.15) * 18);
 }
 
 export function grantXp(state, amount) {
@@ -168,8 +175,9 @@ export function grantXp(state, amount) {
   while (state.xp >= xpForNextLevel(state.level)) {
     state.xp -= xpForNextLevel(state.level);
     state.level += 1;
-    state.maxEnergy = 30 + (state.level - 1) * 4;
-    state.energy = state.maxEnergy; // Full energy refill on level up!
+    state.maxEnergy = Math.min(MAX_ENERGY_CAP, 30 + (state.level - 1) * 3);
+    // Grant fixed +20 energy bonus instead of full infinite refill!
+    state.energy = Math.min(state.maxEnergy, (state.energy || 0) + LEVELUP_ENERGY_BONUS);
     state.gems += 50; // Level up bonus!
     leveledUp = true;
   }
@@ -915,8 +923,8 @@ export function getUnderworldBossState(state) {
   const baseAtk = Math.round(38 + 26 * lv + 1.65 * lv * lv);
   const hp = isMilestone ? Math.round(baseHp * 1.15) : baseHp;
   const atk = isMilestone ? Math.round(baseAtk * 1.10) : baseAtk;
-  const energyCost = 6;
-  const rewardEnergy = 8 + Math.min(12, Math.floor((level - 1) / 2));
+  const energyCost = 10;
+  const rewardEnergy = 4;
   const baseGold = 450 + (level - 1) * 210;
   const baseGems = 50 + (level - 1) * 18;
   const rewardGold = isMilestone ? Math.round(baseGold * 1.5) : baseGold;
@@ -966,4 +974,203 @@ export function completeUnderworldVictory(state) {
     xpEarned: boss.rewardXp,
     leveledUp,
   };
+}
+
+
+// ==========================================
+// CONTRATO DE APOSTA COM O BOSS (ALTO RISCO)
+// ==========================================
+export function getBossWagerConfig(state, currency = 'gold', rawAmount = 5000000) {
+  const isGems = currency === 'gems';
+  const minBet = isGems ? 1000 : 500000;
+  const amount = Math.max(minBet, Math.floor(Number(rawAmount) || minBet));
+  const balance = isGems ? (state.gems || 0) : (state.gold || 0);
+
+  let tier = 'starter';
+  let tierLabel = 'Lance de Fusão';
+  let rewardLabel = '2x Cópias de Fusão (heróis que você já possui)';
+  let tierScale = 1.0;
+  let modifiers = ['Escudo 12% (3t)'];
+
+  if ((isGems && amount >= 250000) || (!isGems && amount >= 250000000)) {
+    tier = 'extreme';
+    tierLabel = 'Lance Extremo';
+    rewardLabel = '1x Carta 6★ Mítica À ESCOLHA';
+    tierScale = 1.85;
+    modifiers = ['Fúria +20% ATK (<50% HP)', 'Onda em Área (3t)', 'Dreno 10%', 'Silêncio (4t)'];
+  } else if ((isGems && amount >= 50000) || (!isGems && amount >= 50000000)) {
+    tier = 'high';
+    tierLabel = 'Lance Alto';
+    rewardLabel = '1x Carta 6★ Mítica Aleatória Garantida';
+    tierScale = 1.48;
+    modifiers = ['Fúria +20% ATK (<50% HP)', 'Onda em Área (3t)'];
+  } else if ((isGems && amount >= 5000) || (!isGems && amount >= 5000000)) {
+    tier = 'medium';
+    tierLabel = 'Lance Médio';
+    rewardLabel = '1x Carta 5★ Lendária Garantida (para fundir/colecionar)';
+    tierScale = 1.22;
+    modifiers = ['Escudo 18% (3t)'];
+  }
+
+  // Smooth extra intensity boost inside the tier based on exact bet amount
+  const unit = isGems ? 1000 : 1000000;
+  const logBoost = 1 + Math.min(0.45, Math.log10(Math.max(1, amount / unit)) * 0.14);
+
+  // Boss stats scale dynamically with BOTH the player's real team stats AND the wager!
+  const teamStats = (state.team || []).map(id => {
+    const e = state.owned?.[id];
+    return e ? getCharStats(id, e) : null;
+  }).filter(Boolean);
+  const totalAtk = teamStats.reduce((s, x) => s + x.atk, 0) || 120;
+  const totalHp = teamStats.reduce((s, x) => s + x.hp, 0) || 600;
+  const avgDef = (teamStats.reduce((s, x) => s + x.def, 0) / Math.max(1, teamStats.length)) || 40;
+  const pMult = getPrestigeDamageMult(state);
+
+  const bossHp = Math.max(2500, Math.round(totalAtk * pMult * 5.8 * tierScale * logBoost));
+  const bossAtk = Math.max(85, Math.round((totalHp * 0.115 + avgDef * 0.35) * (0.82 + (tierScale - 1) * 0.65) * Math.min(1.25, logBoost)));
+  const elements = ['dark', 'fire', 'water', 'nature', 'light'];
+  const element = elements[(Math.floor(amount / unit) + (state.totalVictories || 0)) % elements.length];
+
+  return {
+    currency: isGems ? 'gems' : 'gold',
+    amount,
+    minBet,
+    balance,
+    canAfford: balance >= amount,
+    tier,
+    tierLabel,
+    rewardLabel,
+    modifiers,
+    bossName: tier === 'extreme' ? 'Vaelor, Juiz do Abismo' : tier === 'high' ? 'Vaelor, Senhor do Contrato' : 'Vaelor, Guardião da Aposta',
+    bossHp,
+    bossAtk,
+    element,
+    img: 'assets/images/boss_underworld.jpg',
+  };
+}
+
+export function chargeBossWager(state, currency, amount) {
+  const cfg = getBossWagerConfig(state, currency, amount);
+  if (!cfg.canAfford) {
+    return {
+      ok: false,
+      reason: cfg.currency === 'gems'
+        ? `Diamantes insuficientes! Precisa de ${cfg.amount.toLocaleString('pt-BR')} Diamantes.`
+        : `Ouro insuficiente! Precisa de ${cfg.amount.toLocaleString('pt-BR')}G.`,
+    };
+  }
+  if (cfg.currency === 'gems') state.gems -= cfg.amount;
+  else state.gold -= cfg.amount;
+  saveState(state);
+  return { ok: true, contract: cfg };
+}
+
+export function grantBossWagerReward(state, tier, chosenCharId = null) {
+  const results = [];
+  const addCard = char => {
+    if (!char) return;
+    const isNew = !state.owned[char.id];
+    if (isNew) {
+      state.owned[char.id] = { count: 1, level: 1, awake: 0 };
+      if (state.team.length < 4) state.team.push(char.id);
+    } else {
+      state.owned[char.id].count += 1;
+    }
+    results.push({ char, isNew });
+  };
+
+  if (tier === 'extreme') {
+    const picked = CHAR_MAP[chosenCharId];
+    const pool6 = CHARACTERS.filter(c => c.rarity === 6);
+    addCard(picked && picked.rarity === 6 ? picked : pool6[Math.floor(Math.random() * pool6.length)]);
+  } else if (tier === 'high') {
+    const pool6 = CHARACTERS.filter(c => c.rarity === 6);
+    addCard(pool6[Math.floor(Math.random() * pool6.length)]);
+  } else if (tier === 'medium') {
+    const owned5 = CHARACTERS.filter(c => c.rarity === 5 && state.owned[c.id]);
+    const all5 = CHARACTERS.filter(c => c.rarity === 5);
+    const pool = (owned5.length > 0 && Math.random() < 0.7) ? owned5 : all5;
+    addCard(pool[Math.floor(Math.random() * pool.length)]);
+  } else {
+    // Starter fusion bet: 2 extra copies of characters (1★-4★) the player currently owns!
+    const ownedLow = CHARACTERS.filter(c => c.rarity <= 4 && state.owned[c.id]);
+    const pool = ownedLow.length > 0 ? ownedLow : CHARACTERS.filter(c => c.rarity <= 4);
+    for (let i = 0; i < 2; i++) {
+      addCard(pool[Math.floor(Math.random() * pool.length)]);
+    }
+  }
+
+  state.totalVictories = (state.totalVictories || 0) + 1;
+  saveState(state);
+  return { ok: true, results };
+}
+
+// ==========================================
+// MIGRACAO ERA 1 -> ERA 2 (KIT DO PIONEIRO)
+// ==========================================
+export function applyEra2PioneerReset(state, isPioneer = true) {
+  const keptToken = state.sessionToken;
+  const keptCode = state.transferCode;
+  const keptName = state.playerName;
+  const keptConfirmed = state.nameConfirmed;
+  const keptUpdate = state.lastSeenUpdate;
+  const keptRev = state.cloudRevision || 0;
+
+  const fresh = createInitialState();
+  fresh.sessionToken = keptToken;
+  fresh.transferCode = keptCode;
+  fresh.playerName = keptName;
+  fresh.nameConfirmed = keptConfirmed;
+  fresh.lastSeenUpdate = keptUpdate;
+  fresh.cloudRevision = keptRev;
+  fresh.accountEra = 2;
+
+  let pioneerChar = null;
+  let bonusGems = 0;
+  let bonusGold = 0;
+
+  if (isPioneer) {
+    fresh.era1Pioneer = true;
+    fresh.pioneerBadge = 'Jogador da Era 1';
+    // Fair random 6★ Mythic (exact equal probability across all 6★ heroes)
+    const mythics = CHARACTERS.filter(c => c.rarity === 6);
+    pioneerChar = mythics[Math.floor(Math.random() * mythics.length)];
+    if (pioneerChar) {
+      fresh.owned[pioneerChar.id] = { count: 1, level: 1, awake: 0 };
+      fresh.team = [pioneerChar.id, 'hana', 'mio'];
+      fresh.featuredId = pioneerChar.id;
+    }
+    // Presente "Jogador da Era 1"
+    bonusGems = 1500;
+    bonusGold = 5000;
+    fresh.gems += bonusGems;
+    fresh.gold += bonusGold;
+  }
+
+  saveState(fresh);
+  return { state: fresh, pioneerChar, bonusGems, bonusGold };
+}
+
+
+// ==========================================
+// LYRA 6★ D&D D20 ROLLER (VANTAGEM ARCANA: 2d20 -> MAIOR)
+// ==========================================
+export function rollLyraD20(hasAdvantage = true) {
+  const r1 = 1 + Math.floor(Math.random() * 20);
+  const r2 = hasAdvantage ? (1 + Math.floor(Math.random() * 20)) : null;
+  const roll = r2 !== null ? Math.max(r1, r2) : r1;
+
+  if (roll === 1) {
+    return { r1, r2, roll, mult: 0.40, guaranteedCrit: false, defBreak: 0, defBreakTurns: 0, selfShield: 0, teamAtkBuff: 0, tierName: 'FALHA CRÍTICA!', color: '#fb7185' };
+  }
+  if (roll <= 9) {
+    return { r1, r2, roll, mult: 1.45, guaranteedCrit: false, defBreak: 0, defBreakTurns: 0, selfShield: 0, teamAtkBuff: 0, tierName: 'Rolagem Comum', color: '#e2e8f0' };
+  }
+  if (roll <= 16) {
+    return { r1, r2, roll, mult: 1.90, guaranteedCrit: false, defBreak: 0.20, defBreakTurns: 2, selfShield: 0, teamAtkBuff: 0, tierName: 'Rolagem Forte', color: '#38bdf8' };
+  }
+  if (roll <= 19) {
+    return { r1, r2, roll, mult: 2.40, guaranteedCrit: false, defBreak: 0.28, defBreakTurns: 2, selfShield: 0.20, teamAtkBuff: 0, tierName: 'Sucesso Heroico!', color: '#c084fc' };
+  }
+  return { r1, r2, roll, mult: 3.20, guaranteedCrit: true, defBreak: 0, defBreakTurns: 0, selfShield: 0, teamAtkBuff: 0.25, tierName: 'CRÍTICO NATURAL 20!', color: '#fde047' };
 }

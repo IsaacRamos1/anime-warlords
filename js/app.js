@@ -2,7 +2,7 @@
 // ANIME WARLORDS — UI & Screen Controller
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=91';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=94';
 import {
   loadState, saveState, resetSave, sanitizeLoadedState, sanitizePlayerName, buildTeamSnapshot, xpForNextLevel, tickEnergy,
   getCharStats, getPvpCharStats, getPvpPrestigeMult, getPvpTeamPower, getLevelUpCost, getMultiLevelUpCost, getMaxAffordableLevels, getTeamPower, getElementMultiplier,
@@ -13,8 +13,9 @@ import {
   getBuildingUpgradeCost, getPendingBuildingIncome, collectBuildingIncome, upgradeBuilding,
   getAchievementState, countClaimableAchievements, claimAchievement,
   getPrestigeDamageMult, getPrestigeResetCost, getScaledStage, performPrestigeReset, getCharCooldown,
-  getUnderworldBossState, completeUnderworldVictory
-} from './game.js?v=91';
+  getUnderworldBossState, completeUnderworldVictory,
+  getBossWagerConfig, chargeBossWager, grantBossWagerReward, applyEra2PioneerReset, rollLyraD20
+} from './game.js?v=94';
 import { sfx } from './sfx.js?v=33';
 import { ICONS, elIcon } from './icons.js?v=71';
 import { loadAssetBundle, hydrateGameAssets, resolveAsset } from './assets.js?v=33';
@@ -22,8 +23,9 @@ import {
   isCloudConfigured, cloudStatus, pushCloudSave, flushCloudSave, loadCloudByCode,
   syncCloudByToken, rotateCloudCode, generateTransferCode,
   updateCloudTeamMeta, setCloudPlayerName, fetchArenaHub,
-  arenaTicketAction, reportPvpResult, claimSeasonReward, setPvpOptOut
-} from './cloud.js?v=91';
+  arenaTicketAction, reportPvpResult, claimSeasonReward, setPvpOptOut,
+  fetchHallOfFame, claimEra2PioneerKit
+} from './cloud.js?v=94';
 import { initAmbientVfx, setVfxTheme } from './vfx.js?v=88';
 
 let state = loadState();
@@ -44,6 +46,32 @@ const getBattleDelay = (baseMs = 620) => {
   const mult = battleSpeed === 4 ? 0.21 : battleSpeed === 3 ? 0.32 : battleSpeed === 2 ? 0.52 : 1;
   return Math.max(95, Math.round(baseMs * mult));
 };
+
+function spawnD20Popup(d20) {
+  const box = document.getElementById('arena-box');
+  if (!box || !d20) return;
+  const el = document.createElement('div');
+  el.className = 'd20-popup';
+  el.style.setProperty('--d20-color', d20.color || '#fde047');
+  const advTxt = d20.r2 !== null ? `[${d20.r1}, ${d20.r2}] → ` : '';
+  el.innerHTML = `
+    <div class="d20-die-wrap">
+      <svg viewBox="0 0 64 64" width="64" height="64" fill="none">
+        <polygon points="32,3 58,18 58,46 32,61 6,46 6,18" fill="#0f172a" stroke="${d20.color}" stroke-width="3" stroke-linejoin="round"/>
+        <polygon points="32,12 50,44 14,44" fill="${d20.color}" fill-opacity="0.24" stroke="${d20.color}" stroke-width="1.8" stroke-linejoin="round"/>
+        <line x1="32" y1="3" x2="32" y2="12" stroke="${d20.color}" stroke-width="1.6"/>
+        <line x1="58" y1="18" x2="50" y2="44" stroke="${d20.color}" stroke-width="1.4" opacity="0.7"/>
+        <line x1="6" y1="18" x2="14" y2="44" stroke="${d20.color}" stroke-width="1.4" opacity="0.7"/>
+        <line x1="32" y1="61" x2="50" y2="44" stroke="${d20.color}" stroke-width="1.4" opacity="0.7"/>
+        <line x1="32" y1="61" x2="14" y2="44" stroke="${d20.color}" stroke-width="1.4" opacity="0.7"/>
+      </svg>
+      <span class="d20-num">${d20.roll}</span>
+    </div>
+    <div class="d20-label">d20 ${advTxt}${d20.roll} • ${d20.tierName}</div>
+  `;
+  box.appendChild(el);
+  setTimeout(() => el.remove(), 960);
+}
 let battleActive = false;
 let slideshowTimer = null;
 let slideshowFrontLayer = 'a';
@@ -597,7 +625,7 @@ function renderGacha() {
       <div class="gacha-showcase-info">
         <span class="gacha-showcase-pill">${isGem ? 'DESTAQUE MÍTICO 6★ • VOZ JP' : 'RECRUTAMENTO ÉPICO 4★'}</span>
         <div style="font-size:15px;font-weight:900;color:#fff;text-shadow:0 2px 8px #000;">
-          ${isGem ? 'Elena Ascendida • Britta • Seraphina &amp; +4 Míticos' : 'Ren • Kuro • Ignis &amp; Heróis Clássicos'}
+          ${isGem ? 'Elena Ascendida • Britta • Seraphina &amp; +5 Míticos' : 'Ren • Kuro • Ignis &amp; Heróis Clássicos'}
         </div>
       </div>
     </div>
@@ -1922,7 +1950,7 @@ function renderBattle() {
       renderBattle();
       showToast(
         res.leveledUp
-          ? `Farm ${res.times}x (${res.stageCode}): Nível ${state.level}! +${fmt(res.goldEarned)}G, +${fmt(res.gemsEarned)} Diamantes e Energia cheia!`
+          ? `Farm ${res.times}x (${res.stageCode}): Nível ${state.level}! +${fmt(res.goldEarned)}G, +${fmt(res.gemsEarned)} Diamantes e +20 Energia!`
           : `Farm ${res.times}x (${res.stageCode}): +${fmt(res.goldEarned)}G, +${fmt(res.gemsEarned)} Diamantes e +${fmt(res.xpEarned)} XP!`,
         'success'
       );
@@ -2054,6 +2082,10 @@ function renderUnderworld() {
             Desafiar Vaelor (${boss.energyCost} ${ICONS.energy})
           </button>
 
+          <button class="btn btn-gold" id="btn-open-boss-wager" style="width:100%;padding:11px;font-size:13px;margin-top:8px;">
+            Contrato de Aposta (Alto Risco)
+          </button>
+
           <div style="margin-top:10px;font-size:11px;color:#94a3b8;text-align:center;line-height:1.45;">
             A cada vitória, Vaelor desperta mais forte e adapta seu elemento.<br/>
             <strong style="color:#7dd3fc;">Progresso mantido após Renascimento!</strong>
@@ -2069,11 +2101,209 @@ function renderUnderworld() {
   `;
 
   document.getElementById('btn-fight-underworld').onclick = () => startAutoBattle(null, true);
+  document.getElementById('btn-open-boss-wager').onclick = () => {
+    sfx.click();
+    openBossWagerModal();
+  };
 }
 
-function startAutoBattle(stageId, isUnderworld = false) {
+function openBossWagerModal() {
+  let wCurrency = 'gold';
+  let wAmount = 5000000;
+
+  const renderWager = () => {
+    const cfg = getBossWagerConfig(state, wCurrency, wAmount);
+    const el = ELEMENTS[cfg.element] || ELEMENTS.dark;
+    const isGems = cfg.currency === 'gems';
+    const presets = isGems
+      ? [
+          { label: '1k (Fusão)', val: 1000 },
+          { label: '5k (Médio)', val: 5000 },
+          { label: '50k (Alto)', val: 50000 },
+          { label: '250k (Extremo)', val: 250000 },
+        ]
+      : [
+          { label: '500k (Fusão)', val: 500000 },
+          { label: '5M (Médio)', val: 5000000 },
+          { label: '50M (Alto)', val: 50000000 },
+          { label: '250M (Extremo)', val: 250000000 },
+        ];
+
+    const tierColor = cfg.tier === 'extreme' ? '#f472b6' : cfg.tier === 'high' ? '#fde047' : cfg.tier === 'medium' ? '#c084fc' : '#38bdf8';
+
+    openModal(`
+      <div class="modal-box" style="max-height:86vh;overflow-y:auto;">
+        <button class="modal-close" id="close-wager">✕</button>
+        <h3 style="color:#fde047;margin-bottom:4px;">Contrato de Aposta (Alto Risco)</h3>
+        <div style="font-size:11px;color:#cbd5e1;line-height:1.45;margin-bottom:10px;">
+          Defina o valor do lance. Quanto maior a aposta, mais forte o Boss fica e maior o prêmio. Em caso de derrota ou fuga, <strong style="color:#fb7185;">100% do lance é perdido</strong>.
+        </div>
+
+        <div class="banner-tabs" style="margin-bottom:8px;">
+          <button type="button" class="banner-tab ${!isGems ? 'active' : ''}" data-wcur="gold">${ICONS.gold} Apostar Ouro</button>
+          <button type="button" class="banner-tab ${isGems ? 'active' : ''}" data-wcur="gems">${ICONS.gem} Apostar Diamantes</button>
+        </div>
+
+        <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:6px;margin-bottom:8px;">
+          ${presets.map(p => `
+            <button type="button" class="filter-pill ${wAmount === p.val ? 'active' : ''}" data-wpreset="${p.val}" style="justify-content:center;padding:6px 4px;">
+              ${p.label}
+            </button>
+          `).join('')}
+        </div>
+
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;">
+          <span style="font-size:11px;color:#94a3b8;font-weight:800;">Lance:</span>
+          <input type="number" id="input-wager-val" min="${cfg.minBet}" step="${isGems ? 1000 : 500000}" value="${cfg.amount}"
+            style="flex:1;background:#020617;border:1px solid #475569;border-radius:9px;color:#fde047;padding:7px 9px;font-size:13px;font-weight:900;" />
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-wager-apply">Aplicar</button>
+        </div>
+
+        <div style="background:#0f172a;border:1.5px solid ${tierColor}88;border-radius:14px;padding:11px;margin-bottom:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <span style="font-size:12px;font-weight:900;color:${tierColor};">${cfg.tierLabel}</span>
+            <span style="font-size:11px;color:${el.color};font-weight:800;">${elIcon(cfg.element)} ${el.name}</span>
+          </div>
+          <div style="font-size:14px;font-weight:900;color:#fff;margin-bottom:6px;">${cfg.bossName}</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:8px;">
+            <div style="background:#020617;border-radius:8px;padding:6px;text-align:center;">
+              <div style="font-size:9px;color:#94a3b8;">HP DO BOSS</div>
+              <div style="font-size:13px;font-weight:900;color:#38bdf8;">${fmt(cfg.bossHp)}</div>
+            </div>
+            <div style="background:#020617;border-radius:8px;padding:6px;text-align:center;">
+              <div style="font-size:9px;color:#94a3b8;">ATK DO BOSS</div>
+              <div style="font-size:13px;font-weight:900;color:#fb7185;">${fmt(cfg.bossAtk)}</div>
+            </div>
+          </div>
+          <div style="font-size:10px;color:#cbd5e1;margin-bottom:6px;">
+            <strong style="color:#fda4af;">Modificadores:</strong> ${cfg.modifiers.join(' • ')}
+          </div>
+          <div style="background:rgba(74,222,128,0.12);border:1px solid rgba(74,222,128,0.4);border-radius:9px;padding:7px 9px;font-size:11px;color:#dcfce7;">
+            <strong style="color:#4ade80;">Prêmio da Vitória:</strong> ${cfg.rewardLabel}
+          </div>
+        </div>
+
+        <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:10px;padding:0 2px;">
+          <span style="color:#94a3b8;">Seu saldo: <strong style="color:#fff;">${fmt(cfg.balance)}${isGems ? ' Diamantes' : 'G'}</strong></span>
+          <span style="color:${cfg.canAfford ? '#4ade80' : '#fb7185'};font-weight:900;">
+            ${cfg.canAfford ? 'Saldo suficiente' : `Falta ${fmt(cfg.amount - cfg.balance)}${isGems ? ' Diamantes' : 'G'}`}
+          </span>
+        </div>
+
+        <button class="btn ${cfg.canAfford ? 'btn-danger' : 'btn-ghost'}" id="btn-start-wager" style="width:100%;padding:11px;font-size:13px;" ${cfg.canAfford ? '' : 'disabled'}>
+          Assinar Contrato (${fmt(cfg.amount)}${isGems ? ' Diamantes' : 'G'})
+        </button>
+      </div>
+    `);
+
+    document.getElementById('close-wager').onclick = closeModal;
+    modalRoot.querySelectorAll('[data-wcur]').forEach(btn => {
+      btn.onclick = () => {
+        sfx.click();
+        wCurrency = btn.dataset.wcur;
+        wAmount = wCurrency === 'gems' ? 5000 : 5000000;
+        renderWager();
+      };
+    });
+    modalRoot.querySelectorAll('[data-wpreset]').forEach(btn => {
+      btn.onclick = () => {
+        sfx.click();
+        wAmount = Number(btn.dataset.wpreset);
+        renderWager();
+      };
+    });
+    document.getElementById('btn-wager-apply').onclick = () => {
+      sfx.click();
+      wAmount = Math.max(cfg.minBet, Math.floor(Number(document.getElementById('input-wager-val').value) || cfg.minBet));
+      renderWager();
+    };
+    document.getElementById('btn-start-wager').onclick = () => {
+      const typed = Math.max(cfg.minBet, Math.floor(Number(document.getElementById('input-wager-val').value) || cfg.amount));
+      const charged = chargeBossWager(state, wCurrency, typed);
+      if (!charged.ok) {
+        showToast(charged.reason, 'error');
+        return;
+      }
+      updateHUD();
+      startAutoBattle(null, true, charged.contract);
+    };
+  };
+
+  renderWager();
+}
+
+function openExtremeWagerPicker(contract) {
+  const mythics = CHARACTERS.filter(c => c.rarity === 6);
+  const cardsHtml = mythics.map(c => {
+    const owned = state.owned[c.id];
+    return `
+      <div class="col-card-wrap" data-pick-mythic="${c.id}" style="cursor:pointer;">
+        <div class="col-card rarity-6">
+          <div class="img-clip"><img class="face-focus" src="${resolveAsset(c.img)}" alt="${c.name}" style="${faceStyle(c, 1.35)}" /></div>
+          <span class="el-badge">${elIcon(c.element)}</span>
+          <div class="stars-bar">${starsStr(6)}</div>
+        </div>
+        <div style="font-size:10px;font-weight:900;color:#fff;text-align:center;margin-top:2px;">${c.name}</div>
+        <div style="font-size:9px;color:${owned ? '#4ade80' : '#fde047'};text-align:center;font-weight:800;">${owned ? `Possui (x${owned.count}, +${owned.awake || 0})` : 'NOVO 6★!'}</div>
+      </div>
+    `;
+  }).join('');
+
+  openModal(`
+    <div class="modal-box" style="max-height:86vh;overflow-y:auto;text-align:center;">
+      <div>${ICONS.trophy}</div>
+      <h2 style="color:#fde047;margin:4px 0;">CONTRATO EXTREMO VENCIDO!</h2>
+      <p style="font-size:12px;color:#cbd5e1;margin-bottom:10px;">
+        Escolha exatamente qual <strong>Personagem 6★ Mítico</strong> você deseja receber (novo ou cópia para fusão):
+      </p>
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px;">
+        ${cardsHtml}
+      </div>
+    </div>
+  `, false);
+
+  modalRoot.querySelectorAll('[data-pick-mythic]').forEach(el => {
+    el.onclick = () => {
+      const cid = el.dataset.pickMythic;
+      const rew = grantBossWagerReward(state, 'extreme', cid);
+      const item = rew.results[0];
+      sfx.victory();
+      updateHUD();
+      closeModal();
+      renderScreen();
+      if (item) {
+        showToast(`${item.char.name} (6★) adicionado à sua coleção!`, 'success');
+      }
+    };
+  });
+}
+
+function startAutoBattle(stageId, isUnderworld = false, wagerContract = null) {
   let stage;
-  if (isUnderworld) {
+  if (wagerContract) {
+    const ab = wagerContract.tier === 'extreme'
+      ? { type: 'ancestral_silence', name: 'Silêncio do Contrato', every: 4, turns: 2 }
+      : (wagerContract.tier === 'medium' || wagerContract.tier === 'starter')
+        ? { type: 'shield_bark', name: 'Escudo do Contrato', every: 3, value: wagerContract.tier === 'medium' ? 0.18 : 0.12 }
+        : null;
+    stage = {
+      id: 'wager',
+      code: `APOSTA • ${wagerContract.tierLabel.toUpperCase()}`,
+      name: 'Contrato do Abismo',
+      enemyName: wagerContract.bossName,
+      element: wagerContract.element,
+      img: resolveAsset(wagerContract.img),
+      hp: wagerContract.bossHp,
+      atk: wagerContract.bossAtk,
+      energyCost: 0,
+      isUnderworld: wagerContract.tier === 'high' || wagerContract.tier === 'extreme',
+      isMilestone: wagerContract.tier === 'high' || wagerContract.tier === 'extreme',
+      hasAbyssDrain: wagerContract.tier === 'extreme',
+      elementRiftBonus: 0.25,
+      bossAbility: ab,
+      wagerContract,
+    };
+  } else if (isUnderworld) {
     const ub = getUnderworldBossState(state);
     stage = {
       id: 'underworld',
@@ -2096,14 +2326,16 @@ function startAutoBattle(stageId, isUnderworld = false) {
     stage = getScaledStage(rawStage, state);
   }
 
-  if (state.energy < stage.energyCost) {
+  if (stage.energyCost > 0 && state.energy < stage.energyCost) {
     openEnergyRefillModal(`Energia insuficiente para ${stage.code} (precisa de ${stage.energyCost}).`);
     return;
   }
 
-  state.energy -= stage.energyCost;
-  saveState(state);
-  updateHUD();
+  if (stage.energyCost > 0) {
+    state.energy -= stage.energyCost;
+    saveState(state);
+    updateHUD();
+  }
   sfx.click();
   sfx.setBgmMode('battle');
 
@@ -2404,9 +2636,15 @@ function startAutoBattle(stageId, isUnderworld = false) {
       const wasSilenced = ally.silencedTurns > 0;
       if (wasSilenced) ally.silencedTurns -= 1;
       const isSkillTurn = !ally.skillStolen && !isPermSilenced && !wasSilenced && ((ally.turns - 1) % cd === 0);
-      const activeMult = isSkillTurn ? ally.skillMult : 1.0;
-      const isTacticalNoDmg = isSkillTurn && activeMult <= 0;
+      let activeMult = isSkillTurn ? ally.skillMult : 1.0;
       const effects = isSkillTurn ? (ally.skillEffects || []) : [];
+      let d20Res = null;
+      if (isSkillTurn && effects.some(ef => ef.type === 'd20_roll')) {
+        d20Res = rollLyraD20(ally.mythicPassive?.id === 'dnd_advantage');
+        activeMult = d20Res.mult;
+        spawnD20Popup(d20Res);
+      }
+      const isTacticalNoDmg = isSkillTurn && activeMult <= 0;
 
       let extraCrit = isSkillTurn ? ally.skillCritBonus : 0;
       let executeMult = 1.0;
@@ -2439,7 +2677,7 @@ function startAutoBattle(stageId, isUnderworld = false) {
       const prestigeMult = getPrestigeDamageMult(state);
       const riftMult = (enemy.isUnderworld && mult > 1 && enemy.elementRiftBonus > 0) ? (1 + enemy.elementRiftBonus) : 1.0;
       const critChance = 0.16 + extraCrit;
-      const isCrit = !isTacticalNoDmg && Math.random() < critChance;
+      const isCrit = !isTacticalNoDmg && (Boolean(d20Res?.guaranteedCrit) || Math.random() < critChance);
       const variance = 0.92 + Math.random() * 0.16;
       const rawAllyDmg = isTacticalNoDmg
         ? 0
@@ -2487,6 +2725,29 @@ function startAutoBattle(stageId, isUnderworld = false) {
       };
 
       const fxNotes = [];
+      if (d20Res) {
+        const advStr = d20Res.r2 !== null ? `[${d20Res.r1}, ${d20Res.r2}] → ` : '';
+        fxNotes.push(`<strong style="color:${d20Res.color};">d20 ${advStr}${d20Res.roll} (${d20Res.tierName})</strong>`);
+        if (d20Res.defBreak > 0 && enemy.hp > 0) {
+          enemy.defBreakPct = Math.max(enemy.defBreakPct, d20Res.defBreak);
+          enemy.defBreakTurns = Math.max(enemy.defBreakTurns, d20Res.defBreakTurns || 2);
+          fxNotes.push(`<span style="color:#c084fc;">Quebra DEF -${Math.round(d20Res.defBreak * 100)}%</span>`);
+        }
+        if (d20Res.selfShield > 0 && ally.hp > 0) {
+          const sh = Math.max(1, Math.round(ally.maxHp * d20Res.selfShield));
+          ally.shield = Math.max(ally.shield, sh);
+          fxNotes.push(`<span style="color:#38bdf8;">Escudo +${fmt(sh)}</span>`);
+        }
+        if (d20Res.teamAtkBuff > 0) {
+          allies.forEach(a => {
+            if (a.hp > 0) {
+              a.atkBuffPct = Math.max(a.atkBuffPct, d20Res.teamAtkBuff);
+              a.atkBuffTurns = Math.max(a.atkBuffTurns, 2);
+            }
+          });
+          fxNotes.push(`<span style="color:#fde047;">Equipe +${Math.round(d20Res.teamAtkBuff * 100)}% ATK</span>`);
+        }
+      }
       if (raikaDoubleHit > 0) fxNotes.push(`<span style="color:#4ade80;">Golpe Duplo (+${fmt(raikaDoubleHit)})</span>`);
       if (ally.mythicPassive?.id === 'tidal_regen' && ally.hp > 0) {
         const liv = allies.filter(a => a.hp > 0).sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp));
@@ -2882,6 +3143,44 @@ function startAutoBattle(stageId, isUnderworld = false) {
     sfx.setBgmMode('lobby');
     if (won) {
       sfx.victory();
+      if (stage.wagerContract) {
+        const wc = stage.wagerContract;
+        if (wc.tier === 'extreme') {
+          openExtremeWagerPicker(wc);
+          return;
+        }
+        const rew = grantBossWagerReward(state, wc.tier);
+        updateHUD();
+        const cardsHtml = rew.results.map(item => `
+          <div style="display:flex;align-items:center;gap:10px;background:#0f172a;border:1.5px solid ${RARITIES[item.char.rarity].color};border-radius:12px;padding:8px 10px;text-align:left;">
+            <div class="col-card rarity-${item.char.rarity}" style="width:52px;height:52px;border-radius:10px;flex-shrink:0;">
+              <div class="img-clip"><img class="face-focus" src="${resolveAsset(item.char.img)}" alt="${item.char.name}" style="${faceStyle(item.char, 1.35)}" /></div>
+            </div>
+            <div>
+              <div style="font-size:13px;font-weight:900;color:#fff;">${item.char.name}</div>
+              <div style="font-size:11px;color:#fde047;">${starsStr(item.char.rarity)} ${RARITIES[item.char.rarity].name}</div>
+              <div style="font-size:10px;color:${item.isNew ? '#fde047' : '#4ade80'};font-weight:800;">${item.isNew ? 'NOVO PERSONAGEM!' : 'Cópia extra para Fusão!'}</div>
+            </div>
+          </div>
+        `).join('');
+        openModal(`
+          <div class="modal-box" style="text-align:center;">
+            <div>${ICONS.trophy}</div>
+            <h2 style="color:#fde047;margin:4px 0;">CONTRATO CUMPRIDO!</h2>
+            <p style="font-size:12px;color:#cbd5e1;margin-bottom:10px;">
+              Você venceu <strong>${wc.bossName}</strong> (${wc.tierLabel})!
+            </p>
+            <div style="display:flex;flex-direction:column;gap:7px;margin-bottom:12px;">${cardsHtml}</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <button class="btn btn-ghost" id="btn-wager-done">Voltar</button>
+              <button class="btn btn-gold" id="btn-wager-again">Nova Aposta</button>
+            </div>
+          </div>
+        `);
+        document.getElementById('btn-wager-done').onclick = () => { closeModal(); renderScreen(); };
+        document.getElementById('btn-wager-again').onclick = () => openBossWagerModal();
+        return;
+      }
       if (stage.isUnderworld) {
         const rew = completeUnderworldVictory(state);
         updateHUD();
@@ -2898,7 +3197,7 @@ function startAutoBattle(stageId, isUnderworld = false) {
               <div>${ICONS.gold} Ouro: <strong style="color:#4ade80;">+${fmt(rew.goldEarned)}G</strong></div>
               <div>${ICONS.gem} Diamantes: <strong style="color:#38bdf8;">+${fmt(rew.gemsEarned)}</strong></div>
               <div>${ICONS.star} Experiência: <strong>+${fmt(rew.xpEarned)} XP</strong></div>
-              ${rew.leveledUp ? '<div style="color:#fde047;font-weight:900;margin-top:4px;">SUBIU DE NÍVEL! (+50 Gemas &amp; Energia Cheia!)</div>' : ''}
+              ${rew.leveledUp ? '<div style="color:#fde047;font-weight:900;margin-top:4px;">SUBIU DE NÍVEL! (+50 Gemas e +20 Energia!)</div>' : ''}
             </div>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
               <button class="btn btn-ghost" id="btn-vic-back">Voltar</button>
@@ -2923,7 +3222,7 @@ function startAutoBattle(stageId, isUnderworld = false) {
             <div>${ICONS.gold} Ouro: <strong style="color:#4ade80;">+${fmt(rew.goldEarned)}G</strong></div>
             <div>${ICONS.gem} Gemas: <strong style="color:#38bdf8;">+${fmt(rew.gemsEarned)}</strong> ${rew.isFirstClear ? '<span style="color:#fde047;">(Bônus 1ª vez!)</span>' : ''}</div>
             <div>${ICONS.star} Experiência: <strong>+${fmt(rew.xpEarned)} XP</strong></div>
-            ${rew.leveledUp ? '<div style="color:#fde047;font-weight:900;margin-top:4px;">SUBIU DE NÍVEL! (+50 Gemas &amp; Energia Cheia!)</div>' : ''}
+            ${rew.leveledUp ? '<div style="color:#fde047;font-weight:900;margin-top:4px;">SUBIU DE NÍVEL! (+50 Gemas e +20 Energia!)</div>' : ''}
           </div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
             <button class="btn btn-ghost" id="btn-vic-back">Voltar</button>
@@ -2940,17 +3239,20 @@ function startAutoBattle(stageId, isUnderworld = false) {
       document.getElementById('btn-vic-again')?.addEventListener('click', () => startAutoBattle(stage.id));
     } else {
       sfx.defeat();
+      const wagerLostTxt = stage.wagerContract
+        ? `<div style="margin:8px 0;padding:8px;border-radius:10px;background:rgba(225,29,72,0.16);border:1px solid #fb7185;font-size:12px;color:#ffe4e6;font-weight:800;">Aposta perdida: ${fmt(stage.wagerContract.amount)}${stage.wagerContract.currency === 'gems' ? ' Diamantes' : 'G'} consumidos pelo Abismo.</div>`
+        : '';
       openModal(`
         <div class="modal-box" style="text-align:center;">
-          <div style="font-size:42px;">💥</div>
           <h2 style="color:#fb7185;margin:4px 0;">DERROTA</h2>
+          ${wagerLostTxt}
           <p style="font-size:12px;color:#cbd5e1;margin-bottom:14px;">
             <strong>${stage.enemyName}</strong> foi muito forte desta vez!<br/>
-            Dica: suba o nível das suas garotas, funda cópias repetidas ou tente o Gacha para reforçar o time!
+            Dica: suba o nível dos seus personagens, funda cópias repetidas ou ajuste a composição elemental!
           </p>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
             <button class="btn btn-ghost" id="btn-def-back">Voltar</button>
-            <button class="btn btn-purple" id="btn-def-gacha">Ir ao Gacha ✨</button>
+            <button class="btn btn-purple" id="btn-def-gacha">Ir ao Gacha</button>
           </div>
         </div>
       `);
@@ -3145,7 +3447,7 @@ function renderQuests() {
       sfx.coin();
       showToast(
         res.leveledUp
-          ? `Nível ${state.level}! +${fmt(res.quest.gold)}G, +${res.quest.gems + 50} Gemas e Energia cheia!`
+          ? `Nível ${state.level}! +${fmt(res.quest.gold)}G, +${res.quest.gems + 50} Gemas e +20 Energia!`
           : `✓ ${res.quest.name}: +${fmt(res.quest.gold)}G e +${res.quest.gems} Gemas!`
       );
       updateHUD();
@@ -3680,7 +3982,7 @@ async function renderArena(forceReload = false) {
             <div style="font-size:14px;font-weight:900;color:${rankColor};text-align:center;">#${row.rank}</div>
             <div style="min-width:0;">
               <div style="font-size:13px;font-weight:900;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-                ${escHtml(row.player_name)} ${row.is_me ? '<span style="font-size:10px;color:#38bdf8;">(Voce)</span>' : ''}
+                ${escHtml(row.player_name)} ${row.era1_pioneer ? '<span style="font-size:9px;background:rgba(250,204,21,0.2);border:1px solid #facc15;color:#fde047;padding:1px 5px;border-radius:99px;font-weight:900;margin-left:3px;">Era 1</span>' : ''} ${row.is_me ? '<span style="font-size:10px;color:#38bdf8;">(Voce)</span>' : ''}
               </div>
               <div style="font-size:10px;color:#94a3b8;">
                 Poder ${fmt(row.team_power)} • Vaelor Nv.${row.underworld_level} • ${row.wins}V/${row.losses}D
@@ -3699,7 +4001,12 @@ async function renderArena(forceReload = false) {
     <div class="screen-pad">
       <div class="section-title">
         <h2>${ICONS.arena} Arena PvP 4v4</h2>
-        <span style="font-size:11px;color:#7dd3fc;font-weight:800;">${escHtml(me.player_name)}</span>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button class="btn btn-gold btn-sm" id="btn-open-hof" style="padding:4px 8px;font-size:10px;">
+            ${ICONS.trophySm} Hall da Fama
+          </button>
+          <span style="font-size:11px;color:#7dd3fc;font-weight:800;">${escHtml(me.player_name)}</span>
+        </div>
       </div>
 
       ${rewardsHtml}
@@ -3766,6 +4073,11 @@ async function renderArena(forceReload = false) {
       sfx.click();
       renderArena(false);
     };
+  });
+
+  document.getElementById('btn-open-hof')?.addEventListener('click', () => {
+    sfx.click();
+    openHallOfFameModal();
   });
 
   document.getElementById('btn-arena-refresh')?.addEventListener('click', () => {
@@ -4073,9 +4385,15 @@ function startPvpBattle(opponent) {
     actor.turns += 1;
     const actorCd = actor.skillCooldown || 2;
     const isSkill = ((actor.turns - 1) % actorCd) === 0;
-    const activeMult = isSkill ? actor.skillMult : 1.0;
-    const noDmg = isSkill && activeMult <= 0;
+    let activeMult = isSkill ? actor.skillMult : 1.0;
     const effects = isSkill ? actor.skillEffects : [];
+    let d20Res = null;
+    if (isSkill && effects.some(ef => ef.type === 'd20_roll')) {
+      d20Res = rollLyraD20(actor.mythicPassive?.id === 'dnd_advantage');
+      activeMult = d20Res.mult;
+      spawnD20Popup(d20Res);
+    }
+    const noDmg = isSkill && activeMult <= 0;
     const elColor = ELEMENTS[actor.element].color;
     const { mult } = getElementMultiplier(actor.element, target.element);
 
@@ -4107,7 +4425,7 @@ function startPvpBattle(opponent) {
     const defEff = actor.mythicPassive?.id === 'void_double_strike' ? target.def * 0.175 : target.def * 0.25;
     const danteHighHpMult = (actor.mythicPassive?.id === 'eclipse_wound' && (target.hp / target.maxHp) > 0.50) ? 1.20 : 1.0;
 
-    const isCrit = !noDmg && Math.random() < (0.16 + extraCrit);
+    const isCrit = !noDmg && (Boolean(d20Res?.guaranteedCrit) || Math.random() < (0.16 + extraCrit));
     const mitigated = Math.max(10, actor.atk * actor.prestigeMult * atkBuffMult * hikariAuraMult * kaelStackMult - defEff);
     const rawDmg = noDmg
       ? 0
@@ -4122,6 +4440,26 @@ function startPvpBattle(opponent) {
     if (dmg > 0) target.hp = Math.max(0, target.hp - dmg);
 
     const notes = [];
+    if (d20Res) {
+      const advStr = d20Res.r2 !== null ? `[${d20Res.r1},${d20Res.r2}]→` : '';
+      notes.push(`d20 ${advStr}${d20Res.roll} ${d20Res.tierName}`);
+      if (d20Res.defBreak > 0 && target.hp > 0) {
+        target.defBreakPct = Math.max(target.defBreakPct, d20Res.defBreak);
+        target.defBreakTurns = Math.max(target.defBreakTurns, d20Res.defBreakTurns || 2);
+      }
+      if (d20Res.selfShield > 0 && actor.hp > 0) {
+        actor.shield = Math.max(actor.shield, Math.round(actor.maxHp * d20Res.selfShield));
+        syncBar(actor, myPrefix, actorIdx);
+      }
+      if (d20Res.teamAtkBuff > 0) {
+        mySide.forEach(u => {
+          if (u.hp > 0) {
+            u.atkBuffPct = Math.max(u.atkBuffPct, d20Res.teamAtkBuff);
+            u.atkBuffTurns = Math.max(u.atkBuffTurns, 2);
+          }
+        });
+      }
+    }
     // Dante 6★ Mythic Passive: applies 50% Anti-Heal wound for 2 turns
     if (!noDmg && actor.mythicPassive?.id === 'eclipse_wound' && target.hp > 0) {
       target.antiHealTurns = 2;
@@ -4329,7 +4667,7 @@ async function bootApp() {
   const fillEl = document.getElementById('boot-bar-fill');
   const pctEl = document.getElementById('boot-pct');
 
-  await loadAssetBundle('assets/bundle.pak?v=88', pct => {
+  await loadAssetBundle('assets/bundle.pak?v=94', pct => {
     if (fillEl) fillEl.style.width = `${pct}%`;
     if (pctEl) pctEl.textContent = `Carregando recursos... ${pct}%`;
   });
@@ -4373,7 +4711,152 @@ async function bootApp() {
 
   updateHUD();
   renderScreen();
-  showUpdatePopupIfNeeded();
+  const migrated = await checkEra2MigrationIfNeeded();
+  if (!migrated) showUpdatePopupIfNeeded();
+}
+
+async function openHallOfFameModal() {
+  const bannerImg = resolveAsset('assets/images/era1_banner.jpg');
+  openModal(`
+    <div class="modal-box" style="text-align:center;">
+      <button class="modal-close" id="close-hof">✕</button>
+      <div style="padding:20px;color:#cbd5e1;font-size:12px;">Carregando Hall da Fama...</div>
+    </div>
+  `);
+  document.getElementById('close-hof').onclick = closeModal;
+
+  const res = isCloudConfigured() ? await fetchHallOfFame(state.sessionToken) : { ok: false };
+  const closed = Boolean(res.ok && res.era1_closed);
+  const rows = (res.ok && Array.isArray(res.hall_of_fame)) ? res.hall_of_fame : [];
+  const activeEra = res.ok ? (res.active_era || 1) : 1;
+
+  let listHtml = '';
+  if (!closed) {
+    listHtml = `
+      <div style="background:#0f172a;border:1px dashed rgba(250,204,21,0.45);border-radius:14px;padding:16px 12px;text-align:center;color:#cbd5e1;font-size:12px;line-height:1.55;">
+        <div style="font-size:13px;font-weight:900;color:#fde047;margin-bottom:4px;">Era 1 em Andamento</div>
+        Os <strong>20 maiores guerreiros</strong> da Arena no momento do encerramento da Era 1 serão eternizados para sempre neste Hall da Fama.<br/>
+        <span style="color:#7dd3fc;font-size:11px;">Todos os jogadores da Era 1 receberão o Kit do Pioneiro (1 Mítico 6★ aleatório justo + Presente Jogador da Era 1) quando a Era 2 começar.</span>
+      </div>
+    `;
+  } else if (rows.length === 0) {
+    listHtml = `<div style="padding:18px;text-align:center;color:#94a3b8;font-size:12px;">Nenhum registro salvo na Era 1.</div>`;
+  } else {
+    listHtml = rows.map(row => {
+      const rColor = row.rank === 1 ? '#fde047' : row.rank === 2 ? '#e2e8f0' : row.rank === 3 ? '#fb923c' : '#94a3b8';
+      const thumbs = (row.team_snapshot || []).slice(0, 4).map(m => {
+        const c = CHAR_MAP[m.id];
+        if (!c) return '';
+        return `<img src="${resolveAsset(c.img)}" alt="${c.name}" style="width:24px;height:24px;border-radius:6px;object-fit:cover;object-position:${c.facePos || '50% 20%'};border:1px solid ${RARITIES[c.rarity]?.color || '#475569'};" />`;
+      }).join('');
+      return `
+        <div style="display:grid;grid-template-columns:30px 1fr auto;align-items:center;gap:8px;padding:8px 9px;border-radius:11px;background:#0f172a;border:1px solid ${row.rank <= 3 ? rColor + '55' : '#1e293b'};margin-bottom:6px;text-align:left;">
+          <div style="font-size:13px;font-weight:900;color:${rColor};text-align:center;">#${row.rank}</div>
+          <div style="min-width:0;">
+            <div style="font-size:12px;font-weight:900;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escHtml(row.player_name)}</div>
+            <div style="font-size:10px;color:#94a3b8;">Poder ${fmt(row.team_power)} • Vaelor Nv.${row.underworld_level}</div>
+            ${thumbs ? `<div style="display:flex;gap:3px;margin-top:3px;">${thumbs}</div>` : ''}
+          </div>
+          <div style="text-align:right;">
+            <div style="font-size:12px;font-weight:900;color:#fde047;">${fmt(row.mmr)}</div>
+            <div style="font-size:9px;color:#94a3b8;">MMR</div>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  openModal(`
+    <div class="modal-box" style="max-height:86vh;overflow-y:auto;padding:14px;">
+      <button class="modal-close" id="close-hof">✕</button>
+      <div style="position:relative;border-radius:14px;overflow:hidden;border:1.5px solid rgba(250,204,21,0.55);margin-bottom:12px;aspect-ratio:16/9;background:#020617;">
+        <img src="${bannerImg}" alt="Hall da Fama Era 1" style="width:100%;height:100%;object-fit:cover;display:block;" />
+        <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(2,6,23,0.08) 35%,rgba(9,13,22,0.94) 100%);"></div>
+        <div style="position:absolute;bottom:10px;left:12px;right:12px;">
+          <div style="font-size:10px;font-weight:900;letter-spacing:1px;color:#fde047;text-transform:uppercase;">Hall da Fama Eterno • Era Atual: ${activeEra}</div>
+          <div style="font-size:17px;font-weight:900;color:#fff;text-shadow:0 2px 8px #000;">Lendas da Era 1 (Top 20)</div>
+        </div>
+      </div>
+      ${state.era1Pioneer ? `<div style="margin-bottom:10px;padding:7px 10px;border-radius:10px;background:rgba(250,204,21,0.14);border:1px solid #facc15;font-size:11px;color:#fde047;font-weight:800;text-align:center;">Selo Ativo: ${escHtml(state.pioneerBadge || 'Jogador da Era 1')}</div>` : ''}
+      <div>${listHtml}</div>
+      <button class="btn btn-ghost btn-sm" id="btn-hof-close" style="width:100%;margin-top:6px;">Fechar</button>
+    </div>
+  `);
+  document.getElementById('close-hof').onclick = closeModal;
+  document.getElementById('btn-hof-close').onclick = closeModal;
+}
+
+async function checkEra2MigrationIfNeeded() {
+  if (!isCloudConfigured() || !state.sessionToken) return false;
+  const res = await fetchHallOfFame(state.sessionToken);
+  if (!res.ok || !res.era1_closed || (res.active_era || 1) < 2) return false;
+  if ((state.accountEra || 1) >= 2 && !res.me?.needs_era2_migration) return false;
+
+  const isPioneer = Boolean(res.me?.era1_pioneer || (state.accountEra || 1) === 1);
+  const bannerImg = resolveAsset('assets/images/era1_banner.jpg');
+
+  openModal(`
+    <div class="modal-box" style="text-align:center;max-height:86vh;overflow-y:auto;">
+      <div style="position:relative;border-radius:14px;overflow:hidden;border:1.5px solid #facc15;margin-bottom:12px;aspect-ratio:16/9;">
+        <img src="${bannerImg}" alt="Era 1 Encerrada" style="width:100%;height:100%;object-fit:cover;display:block;" />
+        <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(2,6,23,0.1) 30%,rgba(9,13,22,0.92) 100%);"></div>
+        <div style="position:absolute;bottom:10px;left:10px;right:10px;">
+          <div style="font-size:10px;font-weight:900;color:#fde047;letter-spacing:1px;">A ERA 2 COMEÇOU!</div>
+          <div style="font-size:17px;font-weight:900;color:#fff;">Bem-vindo à Nova Era</div>
+        </div>
+      </div>
+      <p style="font-size:12px;color:#cbd5e1;line-height:1.5;margin-bottom:10px;">
+        A <strong>Era 1</strong> foi encerrada e o Top 20 foi eternizado no <strong>Hall da Fama</strong>!
+      </p>
+      <div style="background:#0f172a;border:1.5px solid rgba(250,204,21,0.45);border-radius:12px;padding:11px;margin-bottom:12px;text-align:left;font-size:11px;color:#e2e8f0;line-height:1.6;">
+        <div style="font-weight:900;color:#fde047;margin-bottom:4px;">Seu Kit do Pioneiro da Era 1:</div>
+        <div>• <strong>1 Personagem 6★ Mítico gratuito</strong> (sorteio justo com chance igual)</div>
+        <div>• Presente <strong>"Jogador da Era 1"</strong>: +1.500 Diamantes e +5.000 Ouro</div>
+        <div>• Selo exclusivo <strong>Jogador da Era 1</strong> no Ranking da Era 2</div>
+      </div>
+      <button class="btn btn-gold" id="btn-claim-era2" style="width:100%;padding:12px;font-size:13px;">
+        Resgatar Kit do Pioneiro e Entrar na Era 2
+      </button>
+    </div>
+  `, false);
+
+  document.getElementById('btn-claim-era2').onclick = async () => {
+    const btn = document.getElementById('btn-claim-era2');
+    btn.disabled = true;
+    const claimRes = await claimEra2PioneerKit(state.sessionToken);
+    if (!claimRes.ok) {
+      btn.disabled = false;
+      showToast(claimRes.error || 'Erro ao iniciar Era 2.', 'error');
+      return;
+    }
+    const migrated = applyEra2PioneerReset(state, isPioneer);
+    state = migrated.state;
+    await pushCloudSave(state);
+    sfx.victory();
+    updateHUD();
+    renderScreen();
+    if (migrated.pioneerChar) {
+      const c = migrated.pioneerChar;
+      openModal(`
+        <div class="modal-box" style="text-align:center;">
+          <h3 style="color:#fde047;margin-bottom:8px;">Kit do Pioneiro Recebido!</h3>
+          <div class="col-card rarity-6" style="width:110px;height:110px;margin:0 auto 10px;border-radius:16px;">
+            <div class="img-clip"><img class="face-focus" src="${resolveAsset(c.img)}" alt="${c.name}" style="${faceStyle(c, 1.32)}" /></div>
+          </div>
+          <div style="font-size:16px;font-weight:900;color:#fff;">${c.name}</div>
+          <div style="font-size:12px;color:#fde047;margin-bottom:8px;">${starsStr(6)} Mítico Gratuito da Era 1</div>
+          <div style="font-size:11px;color:#cbd5e1;margin-bottom:12px;">
+            + Presente <strong>Jogador da Era 1</strong> (+${fmt(migrated.bonusGems)} Diamantes e +${fmt(migrated.bonusGold)}G)!
+          </div>
+          <button class="btn btn-primary" id="btn-era2-go" style="width:100%;">Começar Era 2!</button>
+        </div>
+      `);
+      document.getElementById('btn-era2-go').onclick = () => { closeModal(); renderScreen(); };
+    } else {
+      closeModal();
+    }
+  };
+  return true;
 }
 
 bootApp();

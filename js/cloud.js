@@ -265,3 +265,15 @@ export async function setPvpOptOut(token, optOut) {
     p_opt_out: Boolean(optOut),
   });
 }
+
+export async function fetchHallOfFame(token) {
+  return callRpc('aw_get_hall_of_fame', {
+    p_token: token || null,
+  });
+}
+
+export async function claimEra2PioneerKit(token) {
+  return callRpc('aw_claim_pioneer_kit', {
+    p_token: token,
+  });
+}

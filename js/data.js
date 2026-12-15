@@ -819,6 +819,31 @@ export const CHARACTERS = [
     img: 'assets/images/char_elena_ascended.jpg',
     facePos: '50% 18%',
   },
+  {
+    id: 'lyra',
+    name: 'Lyra',
+    title: 'Mestra do Destino',
+    rarity: 6,
+    element: 'fire',
+    atk: 76,
+    def: 49,
+    hp: 365,
+    skill: 'Rolagem do Destino',
+    skillMult: 1.90,
+    skillCooldown: 2,
+    skillEffects: [{ type: 'd20_roll' }],
+    mythicPassive: {
+      id: 'dnd_advantage',
+      name: 'Vantagem Arcana',
+      desc: 'Sempre rola 2 dados d20 ao ativar a habilidade e fica com o MAIOR resultado (reduz Falha Crítica para 0,25% e quase dobra a chance de 20 Natural).',
+    },
+    skillTag: 'Dado d20 (40% a 320% ATK) • CD 2t',
+    skillDesc: 'Rola um d20 arcano! 1: Falha Crítica (40% ATK). 2 a 9: 145% ATK. 10 a 16: 190% ATK e -20% DEF. 17 a 19: 240% ATK, -28% DEF e Escudo 20%. 20 Natural: 320% ATK Crítico Garantido e +25% ATK para toda a equipe!',
+    quote: 'Vou rolar o dado do destino... reze para não sair um 20 natural!',
+    voice: 'assets/voices/voice_lyra.mp3',
+    img: 'assets/images/char_lyra.jpg',
+    facePos: '52% 26%',
+  },
 ];
 
 export const CHAR_MAP = Object.fromEntries(CHARACTERS.map(c => [c.id, c]));

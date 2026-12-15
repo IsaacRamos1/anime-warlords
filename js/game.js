@@ -2,8 +2,8 @@
 // ANIME WARLORDS — State, Gacha & Mechanics
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS } from './data.js?v=95';
-import { generateSessionToken, generateTransferCode, scheduleCloudSave, updateCloudTeamMeta } from './cloud.js?v=95';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS, STELLAR_BANNER_6STAR_IDS } from './data.js?v=97';
+import { generateSessionToken, generateTransferCode, scheduleCloudSave, updateCloudTeamMeta } from './cloud.js?v=97';
 
 const SAVE_KEY = 'anime_warlords_save_v1';
 const ENERGY_REGEN_SECONDS = 25; // Fast & fun regen (1 energy every 25s)
@@ -344,14 +344,22 @@ function pickRarity(mode, guaranteedMinRarity = 1) {
   return tiers[tiers.length - 1];
 }
 
-function pickCharacterByRarity(rarity) {
-  const pool = CHARACTERS.filter(c => c.rarity === rarity);
+function pickCharacterByRarity(rarity, featured6StarIds = null) {
+  let pool = CHARACTERS.filter(c => c.rarity === rarity);
+  const allowed6 = Array.isArray(featured6StarIds) && featured6StarIds.length > 0
+    ? featured6StarIds
+    : STELLAR_BANNER_6STAR_IDS;
+  if (rarity === 6 && Array.isArray(allowed6) && allowed6.length > 0) {
+    const featuredPool = pool.filter(c => allowed6.includes(c.id));
+    if (featuredPool.length > 0) pool = featuredPool;
+  }
   if (pool.length === 0) return CHARACTERS[0];
   return pool[Math.floor(Math.random() * pool.length)];
 }
 
-export function performGacha(state, mode, count) {
-  const costKey = `${mode}${count}`;
+export function performGacha(state, mode, count, featured6StarIds = null) {
+  const activeMode = 'gem';
+  const costKey = `${activeMode}${count}`;
   const cost = GACHA_COSTS[costKey];
   if (state.gems < cost) return { ok: false, reason: 'Diamantes insuficientes!' };
   state.gems -= cost;
@@ -359,24 +367,18 @@ export function performGacha(state, mode, count) {
   const results = [];
   for (let i = 0; i < count; i++) {
     let rarity;
-    if (mode === 'gem') {
-      state.pity += 1;
-      state.totalPulls += 1;
-      if (state.pity >= GACHA_COSTS.pityLimit) {
-        rarity = Math.random() < 0.25 ? 6 : 5;
-        state.pity = 0;
-      } else {
-        const minR = (count === 10 && i === 9 && !results.some(r => r.char.rarity >= 4)) ? 4 : 1;
-        rarity = pickRarity('gem', minR);
-        if (rarity >= 5) state.pity = 0;
-      }
+    state.pity += 1;
+    state.totalPulls += 1;
+    if (state.pity >= GACHA_COSTS.pityLimit) {
+      rarity = Math.random() < 0.25 ? 6 : 5;
+      state.pity = 0;
     } else {
-      state.totalPulls += 1;
-      const minR = (count === 10 && i === 9 && !results.some(r => r.char.rarity >= 3)) ? 3 : 1;
-      rarity = pickRarity('gold', minR);
+      const minR = (count === 10 && i === 9 && !results.some(r => r.char.rarity >= 4)) ? 4 : 1;
+      rarity = pickRarity('gem', minR);
+      if (rarity >= 5) state.pity = 0;
     }
 
-    const char = pickCharacterByRarity(rarity);
+    const char = pickCharacterByRarity(rarity, featured6StarIds);
     const isNew = !state.owned[char.id];
     if (isNew) {
       state.owned[char.id] = { count: 1, level: 1, awake: 0 };
@@ -847,12 +849,12 @@ export function getCharCooldown(charOrId) {
 export function getScaledStage(stage, state) {
   const resets = state.prestigeResets || 0;
   if (resets <= 0) return stage;
-  const isChap2Plus = (stage.chapter || 1) >= 2;
-  const hpRate = isChap2Plus ? 0.20 : 0.18;
-  const atkRate = isChap2Plus ? 0.24 : 0.14;
-  const powerRate = isChap2Plus ? 0.26 : 0.16;
-  const goldRate = isChap2Plus ? 0.28 : 0.20;
-  const xpRate = isChap2Plus ? 0.22 : 0.15;
+  const chap = stage.chapter || 1;
+  const hpRate = chap >= 3 ? 0.22 : chap === 2 ? 0.20 : 0.18;
+  const atkRate = chap >= 3 ? 0.28 : chap === 2 ? 0.24 : 0.14;
+  const powerRate = chap >= 3 ? 0.30 : chap === 2 ? 0.26 : 0.16;
+  const goldRate = chap >= 3 ? 0.34 : chap === 2 ? 0.28 : 0.20;
+  const xpRate = chap >= 3 ? 0.26 : chap === 2 ? 0.22 : 0.15;
   return {
     ...stage,
     power: Math.round(stage.power * (1 + resets * powerRate)),

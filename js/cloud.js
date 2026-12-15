@@ -266,6 +266,10 @@ export async function setPvpOptOut(token, optOut) {
   });
 }
 
+export async function fetchActiveSeason() {
+  return callRpc('aw_get_active_season', {});
+}
+
 export async function fetchHallOfFame(token) {
   return callRpc('aw_get_hall_of_fame', {
     p_token: token || null,

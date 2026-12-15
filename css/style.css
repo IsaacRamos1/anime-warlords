@@ -2614,6 +2614,61 @@ h1, h2, h3, .featured-name, .art-lightbox-caption h3, .gacha-hero-banner h3 {
 }
 
 /* ==========================================
+   CHAPTER 3: CIDADELA CELESTIAL THEME (WHITE GOLD + ASTRAL VIOLET)
+   ========================================== */
+.chapter-tab.celestial-tab.active {
+  background: linear-gradient(135deg, #6d28d9, #a855f7);
+  border-color: #fef3c7;
+  color: #ffffff;
+  box-shadow: 0 0 16px rgba(192, 132, 252, 0.65);
+}
+
+.celestial-theme .stage-card {
+  background: linear-gradient(135deg, rgba(59, 7, 100, 0.82), rgba(23, 15, 48, 0.94));
+  border-color: rgba(233, 213, 255, 0.42);
+}
+
+.celestial-theme .stage-card.boss-stage {
+  background: linear-gradient(135deg, rgba(88, 28, 135, 0.92), rgba(46, 16, 101, 0.88), rgba(15, 10, 36, 0.96));
+  border-color: rgba(254, 243, 199, 0.82);
+  box-shadow: 0 0 18px rgba(192, 132, 252, 0.34);
+}
+
+.celestial-theme .stage-code {
+  background: rgba(168, 85, 247, 0.25);
+  color: #fef3c7;
+  border: 1px solid rgba(254, 243, 199, 0.48);
+}
+
+.arena-box.celestial-arena {
+  background: radial-gradient(circle at 50% 0%, rgba(192, 132, 252, 0.34), rgba(46, 16, 101, 0.94) 55%, rgba(11, 5, 28, 0.98) 100%);
+  border-color: rgba(254, 243, 199, 0.72);
+  box-shadow: 0 0 34px rgba(168, 85, 247, 0.45);
+}
+
+.arena-box.celestial-revived {
+  border-color: #fef08a;
+  box-shadow: 0 0 38px rgba(254, 240, 138, 0.65), 0 0 22px rgba(192, 132, 252, 0.7);
+}
+
+.blind-badge {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 4;
+  background: linear-gradient(135deg, #581c87, #7e22ce);
+  border: 1px solid #fef3c7;
+  color: #fef9c3;
+  font-size: 8px;
+  font-weight: 900;
+  padding: 1px 6px;
+  border-radius: 99px;
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(168, 85, 247, 0.8);
+}
+
+/* ==========================================
    UNDERWORLD BOSS ENRAGE & CURSE VISUALS
    ========================================== */
 .arena-box.enraged {

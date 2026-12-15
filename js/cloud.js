@@ -94,6 +94,21 @@ let syncTimer = null;
 let retryTimer = null;
 let pendingStateRef = null;
 let inFlightSave = false;
+let networkRetryCount = 0;
+let cloudHandlers = { onConflict: null, onError: null };
+
+export function setCloudEventHandlers(handlers = {}) {
+  cloudHandlers = { ...cloudHandlers, ...handlers };
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    if (pendingStateRef && cloudStatus.state !== 'conflict') {
+      networkRetryCount = 0;
+      pushCloudSave(pendingStateRef);
+    }
+  });
+}
 
 export function hasPendingCloudSave() {
   return Boolean(pendingStateRef);
@@ -151,7 +166,9 @@ export async function pushCloudSave(state, onStatusChange = null) {
   if (res.ok && !res.throttled) {
     state.cloudRevision = res.revision || nextRev;
     state.lastCloudSavedAt = Date.now();
+    state.hasUnsavedProgress = false;
     pendingStateRef = null;
+    networkRetryCount = 0;
     try {
       localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(state));
     } catch {}
@@ -164,11 +181,19 @@ export async function pushCloudSave(state, onStatusChange = null) {
     retryTimer = setTimeout(() => pushCloudSave(state, onStatusChange), 1200);
   } else if (res.conflict) {
     pendingStateRef = null;
+    networkRetryCount = 0;
     cloudStatus.state = 'conflict';
     cloudStatus.lastError = res.message || 'Conta atualizada em outro dispositivo.';
+    if (cloudHandlers.onConflict) cloudHandlers.onConflict(res);
   } else {
     cloudStatus.state = 'error';
     cloudStatus.lastError = res.error || 'Erro ao salvar na nuvem.';
+    if (res.networkError && networkRetryCount < 3) {
+      networkRetryCount += 1;
+      retryTimer = setTimeout(() => pushCloudSave(state, onStatusChange), networkRetryCount * 4000);
+    } else if (cloudHandlers.onError) {
+      cloudHandlers.onError(res);
+    }
   }
 
   if (onStatusChange) onStatusChange(cloudStatus);

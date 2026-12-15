@@ -2,8 +2,8 @@
 // ANIME WARLORDS — State, Gacha & Mechanics
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS, STELLAR_BANNER_6STAR_IDS } from './data.js?v=98';
-import { generateSessionToken, generateTransferCode, scheduleCloudSave, updateCloudTeamMeta } from './cloud.js?v=98';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS, STELLAR_BANNER_6STAR_IDS } from './data.js?v=99';
+import { generateSessionToken, generateTransferCode, scheduleCloudSave, updateCloudTeamMeta } from './cloud.js?v=99';
 
 const SAVE_KEY = 'anime_warlords_save_v1';
 const ENERGY_REGEN_SECONDS = 25; // Fast & fun regen (1 energy every 25s)
@@ -140,7 +140,10 @@ export function buildTeamSnapshot(state) {
 let teamMetaTimer = null;
 export function saveState(state, skipCloud = false) {
   try {
-    if (!skipCloud) state.localUpdatedAt = Date.now();
+    if (!skipCloud) {
+      state.localUpdatedAt = Date.now();
+      state.hasUnsavedProgress = true;
+    }
     localStorage.setItem(SAVE_KEY, JSON.stringify(state));
     if (!skipCloud) {
       scheduleCloudSave(state);

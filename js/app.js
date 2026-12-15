@@ -2,7 +2,7 @@
 // ANIME WARLORDS — UI & Screen Controller
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS, STELLAR_BANNER_6STAR_IDS, getStellarBannerByIndex } from './data.js?v=98';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS, STELLAR_BANNER_6STAR_IDS, getStellarBannerByIndex } from './data.js?v=99';
 import {
   loadState, saveState, resetSave, sanitizeLoadedState, sanitizePlayerName, buildTeamSnapshot, xpForNextLevel, tickEnergy,
   getCharStats, getPvpCharStats, getPvpPrestigeMult, getPvpTeamPower, getLevelUpCost, getMultiLevelUpCost, getMaxAffordableLevels, getTeamPower, getElementMultiplier,
@@ -15,17 +15,17 @@ import {
   getPrestigeDamageMult, getPrestigeResetCost, getScaledStage, performPrestigeReset, getCharCooldown,
   getUnderworldBossState, completeUnderworldVictory,
   getBossWagerConfig, chargeBossWager, grantBossWagerReward, applyEra2PioneerReset, rollLyraD20
-} from './game.js?v=98';
+} from './game.js?v=99';
 import { sfx } from './sfx.js?v=33';
 import { ICONS, elIcon } from './icons.js?v=71';
 import { loadAssetBundle, hydrateGameAssets, resolveAsset } from './assets.js?v=33';
 import {
   isCloudConfigured, cloudStatus, pushCloudSave, flushCloudSave, loadCloudByCode,
-  syncCloudByToken, rotateCloudCode, generateTransferCode,
+  syncCloudByToken, rotateCloudCode, generateTransferCode, setCloudEventHandlers,
   updateCloudTeamMeta, setCloudPlayerName, fetchArenaHub,
   arenaTicketAction, reportPvpResult, claimSeasonReward, setPvpOptOut,
   fetchActiveSeason, fetchHallOfFame, claimEra2PioneerKit
-} from './cloud.js?v=98';
+} from './cloud.js?v=99';
 import { initAmbientVfx, setVfxTheme } from './vfx.js?v=96';
 
 let state = loadState();
@@ -4881,12 +4881,51 @@ const unlockBgm = () => {
 document.addEventListener('pointerdown', unlockBgm, { once: true });
 document.addEventListener('keydown', unlockBgm, { once: true });
 
-// Live Energy Tick every 1 second
-setInterval(() => {
-  const { changed } = tickEnergy(state);
-  if (changed) saveState(state);
-  updateHUD();
-}, 1000);
+let conflictModalShown = false;
+function showCloudConflictModal() {
+  if (conflictModalShown || battleActive) return;
+  conflictModalShown = true;
+  openModal(`
+    <div class="modal-box" style="text-align:center;">
+      <h3 style="color:#fbbf24;margin-bottom:8px;">Conta Atualizada em Outro Aparelho</h3>
+      <p style="font-size:12px;color:#cbd5e1;line-height:1.55;margin-bottom:12px;">
+        Detectamos um progresso mais novo salvo na nuvem em outro dispositivo ou aba. Para evitar perda de progresso, sincronize agora antes de continuar jogando.
+      </p>
+      <button class="btn btn-gold" id="btn-sync-conflict-now" style="width:100%;margin-bottom:8px;">
+        Baixar Progresso Mais Recente
+      </button>
+      <button class="btn btn-ghost btn-sm" id="btn-sync-conflict-later" style="width:100%;">Fechar</button>
+    </div>
+  `, false);
+  document.getElementById('btn-sync-conflict-later').onclick = () => {
+    conflictModalShown = false;
+    closeModal();
+  };
+  document.getElementById('btn-sync-conflict-now').onclick = async () => {
+    const btn = document.getElementById('btn-sync-conflict-now');
+    btn.disabled = true;
+    const syncRes = await syncCloudByToken(state.sessionToken);
+    conflictModalShown = false;
+    if (syncRes.ok && syncRes.save_data) {
+      state = sanitizeLoadedState({
+        ...syncRes.save_data,
+        sessionToken: syncRes.session_token,
+        transferCode: syncRes.transfer_code,
+        cloudRevision: syncRes.revision || 0,
+        lastCloudSavedAt: Date.now(),
+        hasUnsavedProgress: false,
+      });
+      saveState(state, true);
+      closeModal();
+      updateHUD();
+      renderScreen();
+      showToast(`Progresso atualizado da nuvem (Rev. #${state.cloudRevision})!`);
+    } else {
+      btn.disabled = false;
+      showToast(syncRes.error || 'Erro ao baixar da nuvem.', 'error');
+    }
+  };
+}
 
 // Boot game after decoding assets/bundle.pak into memory
 async function bootApp() {
@@ -4908,13 +4947,14 @@ async function bootApp() {
   hydrateGameAssets(CHARACTERS, STAGES);
   initAmbientVfx('ambient-vfx');
 
-  // Flush any pending cloud save immediately when switching apps or closing the tab
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') flushCloudSave(state);
+  setCloudEventHandlers({
+    onConflict: () => showCloudConflictModal(),
+    onError: res => {
+      if (res?.error) showToast(`Aviso de nuvem: ${res.error}`, 'error');
+    },
   });
-  window.addEventListener('pagehide', () => flushCloudSave(state));
 
-  // Auto-sync from cloud on startup if configured (never wipe newer unsaved local progress!)
+  // Auto-sync from cloud on startup BEFORE starting energy tick (prevents stale device overwrites!)
   let justRestoredFromEra1 = false;
   if (isCloudConfigured() && state.sessionToken) {
     const syncRes = await syncCloudByToken(state.sessionToken);
@@ -4926,15 +4966,18 @@ async function bootApp() {
         syncRes.save_data.era1Restored &&
         (Number(syncRes.save_data.era1RestoredAt) || 0) > (Number(state.era1RestoredAt) || 0)
       );
-      const localUnsavedNewer = (state.localUpdatedAt || 0) > (state.lastCloudSavedAt || 0)
+      const localUnsavedNewer = Boolean(state.hasUnsavedProgress)
+        && cloudRev <= localRev
+        && (state.localUpdatedAt || 0) > (state.lastCloudSavedAt || 0)
         && (state.localUpdatedAt || 0) > (cloudTime + 2000);
-      if (isServerRestore || (cloudRev > localRev && !localUnsavedNewer)) {
+      if (isServerRestore || cloudRev > localRev) {
         state = sanitizeLoadedState({
           ...syncRes.save_data,
           sessionToken: syncRes.session_token,
           transferCode: syncRes.transfer_code,
           cloudRevision: cloudRev,
           lastCloudSavedAt: Date.now(),
+          hasUnsavedProgress: false,
         });
         saveState(state, true);
         if (isServerRestore) justRestoredFromEra1 = true;
@@ -4951,6 +4994,42 @@ async function bootApp() {
       }
     }
   }
+
+  // Start Live Energy Tick ONLY after initial cloud sync (local-only save: passive regen must never overwrite cloud!)
+  setInterval(() => {
+    const { changed } = tickEnergy(state);
+    if (changed) saveState(state, true);
+    updateHUD();
+  }, 1000);
+
+  // Flush pending cloud save on tab hide/close, and auto-pull newer cloud revision when returning after >= 30s
+  let lastHiddenAt = 0;
+  document.addEventListener('visibilitychange', async () => {
+    if (document.visibilityState === 'hidden') {
+      lastHiddenAt = Date.now();
+      flushCloudSave(state);
+    } else if (document.visibilityState === 'visible' && isCloudConfigured() && state.sessionToken && !battleActive) {
+      const awayMs = lastHiddenAt ? (Date.now() - lastHiddenAt) : 0;
+      if (awayMs >= 30000 || cloudStatus.state === 'conflict') {
+        const syncRes = await syncCloudByToken(state.sessionToken);
+        if (syncRes.ok && syncRes.save_data && (syncRes.revision || 0) > (state.cloudRevision || 0)) {
+          state = sanitizeLoadedState({
+            ...syncRes.save_data,
+            sessionToken: syncRes.session_token,
+            transferCode: syncRes.transfer_code,
+            cloudRevision: syncRes.revision || 0,
+            lastCloudSavedAt: Date.now(),
+            hasUnsavedProgress: false,
+          });
+          saveState(state, true);
+          updateHUD();
+          renderScreen();
+          showToast(`Progresso sincronizado com a nuvem (Rev. #${state.cloudRevision})!`);
+        }
+      }
+    }
+  });
+  window.addEventListener('pagehide', () => flushCloudSave(state));
 
   await syncActiveSeasonBanner(true);
 

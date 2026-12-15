@@ -324,8 +324,10 @@ create table if not exists public.aw_seasons (
   season_number integer primary key,
   started_at timestamptz not null default now(),
   ends_at timestamptz not null,
-  closed boolean not null default false
+  closed boolean not null default false,
+  banner_index integer not null default 0
 );
+alter table public.aw_seasons add column if not exists banner_index integer not null default 0;
 alter table public.aw_seasons enable row level security;
 
 create table if not exists public.aw_season_rewards (
@@ -357,8 +359,8 @@ begin
   select * into v_cur from aw_seasons where closed = false order by season_number desc limit 1;
 
   if not found then
-    insert into aw_seasons (season_number, started_at, ends_at, closed)
-    values (1, now(), now() + interval '5 days', false)
+    insert into aw_seasons (season_number, started_at, ends_at, closed, banner_index)
+    values (1, now(), now() + interval '5 days', false, 0)
     returning * into v_cur;
     return v_cur;
   end if;
@@ -386,12 +388,34 @@ begin
        set pvp_mmr = 1000, pvp_wins = 0, pvp_losses = 0
      where session_token is not null;
 
-    insert into aw_seasons (season_number, started_at, ends_at, closed)
-    values (v_cur.season_number + 1, now(), now() + interval '5 days', false)
+    insert into aw_seasons (season_number, started_at, ends_at, closed, banner_index)
+    values (v_cur.season_number + 1, now(), now() + interval '5 days', false, coalesce(v_cur.banner_index, 0) + 1)
     returning * into v_cur;
   end if;
 
   return v_cur;
+end;
+$$;
+
+-- Retorna temporada ativa e indice de rotacao do Banner Estelar (troca a cada 5 dias junto com a temporada)
+create or replace function public.aw_get_active_season()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_season aw_seasons%rowtype;
+begin
+  v_season := aw_ensure_active_season();
+  return jsonb_build_object(
+    'ok', true,
+    'season_number', v_season.season_number,
+    'banner_index', coalesce(v_season.banner_index, 0),
+    'started_at', v_season.started_at,
+    'ends_at', v_season.ends_at,
+    'server_now', now()
+  );
 end;
 $$;
 
@@ -573,6 +597,7 @@ begin
     'active_era', v_active_era,
     'season', jsonb_build_object(
       'number', v_season.season_number,
+      'banner_index', coalesce(v_season.banner_index, 0),
       'ends_at', v_season.ends_at,
       'server_now', now()
     ),
@@ -994,8 +1019,8 @@ begin
    where closed = false;
 
   select coalesce(max(season_number), 0) + 1 into v_next_season from aw_seasons;
-  insert into aw_seasons (season_number, started_at, ends_at, closed)
-  values (v_next_season, now(), now() + interval '5 days', false);
+  insert into aw_seasons (season_number, started_at, ends_at, closed, banner_index)
+  values (v_next_season, now(), now() + interval '5 days', false, 0);
 
   update aw_game_config
      set active_era = 2,
@@ -1007,12 +1032,14 @@ begin
     'ok', true,
     'hall_of_fame_saved', v_rank,
     'active_era', 2,
-    'new_season', v_next_season
+    'new_season', v_next_season,
+    'banner_index', 0
   );
 end;
 $$;
 
 revoke all on function public.aw_close_era_1() from public, anon, authenticated;
+grant execute on function public.aw_get_active_season() to anon, authenticated;
 grant execute on function public.aw_get_hall_of_fame(text) to anon, authenticated;
 grant execute on function public.aw_claim_pioneer_kit(text) to anon, authenticated;
 

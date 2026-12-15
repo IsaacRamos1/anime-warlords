@@ -23,6 +23,23 @@ create index if not exists idx_aw_saves_transfer_code on public.aw_saves (transf
 -- Ativa RLS sem políticas públicas de SELECT direto (ninguém consegue listar saves de outros!)
 alter table public.aw_saves enable row level security;
 
+-- Colunas de Era e configuracao global (garantidas antes das RPCs)
+alter table public.aw_saves add column if not exists account_era integer not null default 1;
+alter table public.aw_saves add column if not exists era1_pioneer boolean not null default false;
+alter table public.aw_saves add column if not exists pioneer_kit_claimed boolean not null default false;
+
+create table if not exists public.aw_game_config (
+  id integer primary key default 1,
+  active_era integer not null default 1,
+  era1_closed boolean not null default false,
+  era1_closed_at timestamptz
+);
+alter table public.aw_game_config enable row level security;
+
+insert into public.aw_game_config (id, active_era, era1_closed)
+values (1, 1, false)
+on conflict (id) do nothing;
+
 -- Helper: sanitiza playerName (remove HTML/símbolos perigosos, máx. 18 chars)
 create or replace function public.aw_clean_name(p_raw text)
 returns text
@@ -61,6 +78,7 @@ declare
   v_old_resets integer := 0;
   v_new_resets integer := 0;
   v_new_level integer := 1;
+  v_active_era integer := 1;
 begin
   -- Validação estrita de formato e tamanho
   if p_token is null or p_token !~ '^[a-fA-F0-9]{32}$' then
@@ -96,6 +114,7 @@ begin
     return jsonb_build_object('ok', false, 'error', 'Valores inválidos no progresso.');
   end if;
 
+  select coalesce((select active_era from aw_game_config where id = 1), 1) into v_active_era;
   select * into v_row from aw_saves where session_token = p_token;
 
   if not found then
@@ -103,9 +122,10 @@ begin
       v_flagged := true;
       v_reason := 'extreme_anomaly';
     end if;
-    insert into aw_saves (session_token, transfer_code, active_device_id, revision, save_data, flagged, flag_reason, updated_at)
-    values (p_token, v_code, p_device_id, greatest(1, p_revision), v_clean_data, v_flagged, v_reason, now());
-    return jsonb_build_object('ok', true, 'revision', greatest(1, p_revision));
+    v_clean_data := jsonb_set(v_clean_data, '{accountEra}', to_jsonb(v_active_era), true);
+    insert into aw_saves (session_token, transfer_code, active_device_id, revision, save_data, flagged, flag_reason, account_era, era1_pioneer, updated_at)
+    values (p_token, v_code, p_device_id, greatest(1, p_revision), v_clean_data, v_flagged, v_reason, v_active_era, false, now());
+    return jsonb_build_object('ok', true, 'revision', greatest(1, p_revision), 'account_era', v_active_era);
   end if;
 
   -- Proteção anti-spam leve (300ms) retornando ok=false para o cliente reenviar em vez de descartar silenciosamente
@@ -151,7 +171,7 @@ begin
    where session_token = p_token
    returning revision into p_revision;
 
-  return jsonb_build_object('ok', true, 'revision', p_revision);
+  return jsonb_build_object('ok', true, 'revision', p_revision, 'account_era', v_row.account_era);
 end;
 $$;
 
@@ -331,7 +351,9 @@ declare
   v_rec record;
   v_rank integer := 0;
   v_gems integer := 0;
+  v_active_era integer := 1;
 begin
+  select coalesce((select active_era from aw_game_config where id = 1), 1) into v_active_era;
   select * into v_cur from aw_seasons where closed = false order by season_number desc limit 1;
 
   if not found then
@@ -348,6 +370,7 @@ begin
         from aw_saves
        where name_confirmed = true
          and flagged = false
+         and account_era = v_active_era
          and (pvp_wins > 0 or pvp_losses > 0 or pvp_mmr <> 1000)
        order by pvp_mmr desc, team_power desc, updated_at asc
        limit 3
@@ -470,11 +493,13 @@ declare
   v_top20 jsonb := '[]'::jsonb;
   v_opponents jsonb := '[]'::jsonb;
   v_rewards jsonb := '[]'::jsonb;
+  v_active_era integer := 1;
 begin
   if p_token is null or p_token !~ '^[a-fA-F0-9]{32}$' then
     return jsonb_build_object('ok', false, 'error', 'Token invalido.');
   end if;
 
+  select coalesce((select active_era from aw_game_config where id = 1), 1) into v_active_era;
   v_season := aw_ensure_active_season();
   select * into v_me from aw_saves where session_token = p_token;
 
@@ -483,11 +508,12 @@ begin
     v_extra := case when v_me.arena_extra_date = v_today then coalesce(v_me.arena_extra_bought, 0) else 0 end;
     v_tickets_left := greatest(0, 6 + v_extra - v_used);
 
-    if v_me.name_confirmed and not v_me.flagged then
+    if v_me.name_confirmed and not v_me.flagged and v_me.account_era = v_active_era then
       select count(*) + 1 into v_my_rank
         from aw_saves
        where name_confirmed = true
          and flagged = false
+         and account_era = v_active_era
          and (pvp_mmr > v_me.pvp_mmr or (pvp_mmr = v_me.pvp_mmr and team_power > v_me.team_power));
     end if;
   end if;
@@ -506,7 +532,7 @@ begin
       coalesce(era1_pioneer, false) as era1_pioneer,
       (session_token = p_token) as is_me
     from aw_saves
-    where name_confirmed = true and flagged = false
+    where name_confirmed = true and flagged = false and account_era = v_active_era
     order by pvp_mmr desc, team_power desc, updated_at asc
     limit 20
   ) t;
@@ -525,6 +551,7 @@ begin
     from aw_saves
     where name_confirmed = true
       and flagged = false
+      and account_era = v_active_era
       and pvp_opt_out = false
       and session_token <> p_token
       and jsonb_typeof(team_snapshot) = 'array'
@@ -543,6 +570,7 @@ begin
 
   return jsonb_build_object(
     'ok', true,
+    'active_era', v_active_era,
     'season', jsonb_build_object(
       'number', v_season.season_number,
       'ends_at', v_season.ends_at,
@@ -893,7 +921,7 @@ begin
          pvp_mmr = 1000,
          pvp_wins = 0,
          pvp_losses = 0,
-         updated_at = now()
+         updated_at = now() - interval '2 seconds'
    where session_token = p_token;
 
   return jsonb_build_object(
@@ -917,6 +945,7 @@ declare
   v_cfg aw_game_config%rowtype;
   v_rec record;
   v_rank integer := 0;
+  v_next_season integer := 1;
 begin
   select * into v_cfg from aw_game_config where id = 1;
   if found and v_cfg.era1_closed then
@@ -955,8 +984,18 @@ begin
          pioneer_kit_claimed = false,
          pvp_mmr = 1000,
          pvp_wins = 0,
-         pvp_losses = 0
+         pvp_losses = 0,
+         team_power = 0,
+         team_snapshot = '[]'::jsonb
    where session_token is not null;
+
+  update aw_seasons
+     set closed = true
+   where closed = false;
+
+  select coalesce(max(season_number), 0) + 1 into v_next_season from aw_seasons;
+  insert into aw_seasons (season_number, started_at, ends_at, closed)
+  values (v_next_season, now(), now() + interval '5 days', false);
 
   update aw_game_config
      set active_era = 2,
@@ -964,7 +1003,12 @@ begin
          era1_closed_at = now()
    where id = 1;
 
-  return jsonb_build_object('ok', true, 'hall_of_fame_saved', v_rank, 'active_era', 2);
+  return jsonb_build_object(
+    'ok', true,
+    'hall_of_fame_saved', v_rank,
+    'active_era', 2,
+    'new_season', v_next_season
+  );
 end;
 $$;
 

@@ -99,9 +99,9 @@ begin
   select * into v_row from aw_saves where session_token = p_token;
 
   if not found then
-    if v_new_gems > 100000 or v_new_uw > 100 or v_new_resets > 25 then
+    if v_new_gems > 1000000000 or v_new_uw > 5000 or v_new_resets > 500 then
       v_flagged := true;
-      v_reason := 'initial_state_anomaly';
+      v_reason := 'extreme_anomaly';
     end if;
     insert into aw_saves (session_token, transfer_code, active_device_id, revision, save_data, flagged, flag_reason, updated_at)
     values (p_token, v_code, p_device_id, greatest(1, p_revision), v_clean_data, v_flagged, v_reason, now());
@@ -123,22 +123,22 @@ begin
     );
   end if;
 
-  -- Checagem de saltos impossíveis entre revisões (marca conta fora de futuros rankings)
+  -- Checagem apenas de valores realmente impossiveis (evita falsos-positivos com Farm Rapido e Endgame)
   v_flagged := v_row.flagged;
   v_reason := v_row.flag_reason;
   v_old_gems := coalesce((v_row.save_data->>'gems')::numeric, 0);
   v_old_uw := coalesce((v_row.save_data->'underworldBoss'->>'level')::integer, 1);
   v_old_resets := coalesce((v_row.save_data->>'prestigeResets')::integer, 0);
 
-  if (v_new_gems - v_old_gems) > 25000 then
+  if (v_new_gems - v_old_gems) > 500000000 then
     v_flagged := true;
-    v_reason := 'gems_jump_anomaly';
-  elsif (v_new_uw - v_old_uw) > 15 then
+    v_reason := 'extreme_gems_anomaly';
+  elsif (v_new_uw - v_old_uw) > 500 then
     v_flagged := true;
-    v_reason := 'underworld_jump_anomaly';
-  elsif (v_new_resets - v_old_resets) > 5 then
+    v_reason := 'extreme_uw_anomaly';
+  elsif (v_new_resets - v_old_resets) > 100 then
     v_flagged := true;
-    v_reason := 'prestige_jump_anomaly';
+    v_reason := 'extreme_prestige_anomaly';
   end if;
 
   update aw_saves
@@ -503,6 +503,7 @@ begin
       team_power,
       coalesce((save_data->'underworldBoss'->>'level')::integer, 1) as underworld_level,
       coalesce((save_data->>'prestigeResets')::integer, 0) as prestige_resets,
+      coalesce(era1_pioneer, false) as era1_pioneer,
       (session_token = p_token) as is_me
     from aw_saves
     where name_confirmed = true and flagged = false
@@ -759,3 +760,221 @@ grant execute on function public.aw_arena_ticket_action(text, boolean) to anon, 
 grant execute on function public.aw_report_pvp_result(text, integer, boolean) to anon, authenticated;
 grant execute on function public.aw_claim_season_reward(text, bigint) to anon, authenticated;
 grant execute on function public.aw_set_pvp_opt_out(text, boolean) to anon, authenticated;
+
+
+
+-- ============================================================
+-- ERA 1 -> ERA 2, HALL DA FAMA (TOP 20) E KIT DO PIONEIRO (v4)
+-- (Desativado por padrao: active_era = 1, era1_closed = false)
+-- Para encerrar a Era 1 no futuro, rode no SQL Editor:
+--   select public.aw_close_era_1();
+-- ============================================================
+
+alter table public.aw_saves add column if not exists account_era integer not null default 1;
+alter table public.aw_saves add column if not exists era1_pioneer boolean not null default false;
+alter table public.aw_saves add column if not exists pioneer_kit_claimed boolean not null default false;
+
+create table if not exists public.aw_game_config (
+  id integer primary key default 1,
+  active_era integer not null default 1,
+  era1_closed boolean not null default false,
+  era1_closed_at timestamptz
+);
+alter table public.aw_game_config enable row level security;
+
+insert into public.aw_game_config (id, active_era, era1_closed)
+values (1, 1, false)
+on conflict (id) do nothing;
+
+create table if not exists public.aw_era_hall_of_fame (
+  id bigserial primary key,
+  era_number integer not null,
+  rank_pos integer not null,
+  player_name text not null,
+  pvp_mmr integer not null default 1000,
+  team_power integer not null default 0,
+  underworld_level integer not null default 1,
+  prestige_resets integer not null default 0,
+  pvp_wins integer not null default 0,
+  pvp_losses integer not null default 0,
+  team_snapshot jsonb not null default '[]'::jsonb,
+  recorded_at timestamptz not null default now(),
+  unique (era_number, rank_pos)
+);
+alter table public.aw_era_hall_of_fame enable row level security;
+
+-- Consulta status da Era e Hall da Fama (Top 20 eterno da Era 1)
+create or replace function public.aw_get_hall_of_fame(
+  p_token text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_cfg aw_game_config%rowtype;
+  v_me aw_saves%rowtype;
+  v_has_me boolean := false;
+  v_hof jsonb := '[]'::jsonb;
+begin
+  select * into v_cfg from aw_game_config where id = 1;
+  if not found then
+    insert into aw_game_config (id, active_era, era1_closed) values (1, 1, false) returning * into v_cfg;
+  end if;
+
+  if p_token is not null and p_token ~ '^[a-fA-F0-9]{32}$' then
+    select * into v_me from aw_saves where session_token = p_token;
+    v_has_me := found;
+  end if;
+
+  select coalesce(jsonb_agg(row_to_json(h)), '[]'::jsonb) into v_hof
+  from (
+    select rank_pos as rank, player_name, pvp_mmr as mmr, team_power,
+           underworld_level, prestige_resets, pvp_wins as wins, pvp_losses as losses,
+           team_snapshot
+      from aw_era_hall_of_fame
+     where era_number = 1
+     order by rank_pos asc
+     limit 20
+  ) h;
+
+  return jsonb_build_object(
+    'ok', true,
+    'active_era', v_cfg.active_era,
+    'era1_closed', v_cfg.era1_closed,
+    'era1_closed_at', v_cfg.era1_closed_at,
+    'hall_of_fame', v_hof,
+    'me', jsonb_build_object(
+      'exists', v_has_me,
+      'account_era', case when v_has_me then v_me.account_era else v_cfg.active_era end,
+      'era1_pioneer', case when v_has_me then v_me.era1_pioneer else false end,
+      'pioneer_kit_claimed', case when v_has_me then v_me.pioneer_kit_claimed else false end,
+      'needs_era2_migration', (v_cfg.active_era >= 2 and v_has_me and v_me.account_era < 2)
+    )
+  );
+end;
+$$;
+
+-- Resgata migracao para Era 2 e libera Kit do Pioneiro (somente quando active_era >= 2)
+create or replace function public.aw_claim_pioneer_kit(
+  p_token text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_cfg aw_game_config%rowtype;
+  v_me aw_saves%rowtype;
+begin
+  if p_token is null or p_token !~ '^[a-fA-F0-9]{32}$' then
+    return jsonb_build_object('ok', false, 'error', 'Token invalido.');
+  end if;
+
+  select * into v_cfg from aw_game_config where id = 1;
+  if not found or v_cfg.active_era < 2 or not v_cfg.era1_closed then
+    return jsonb_build_object('ok', false, 'error', 'A Era 2 ainda nao foi iniciada.');
+  end if;
+
+  select * into v_me from aw_saves where session_token = p_token;
+  if not found then
+    return jsonb_build_object('ok', false, 'error', 'Conta nao encontrada na nuvem.');
+  end if;
+
+  if v_me.pioneer_kit_claimed and v_me.account_era >= 2 then
+    return jsonb_build_object('ok', false, 'error', 'Kit do Pioneiro ja foi resgatado.');
+  end if;
+
+  update aw_saves
+     set account_era = 2,
+         pioneer_kit_claimed = true,
+         pvp_mmr = 1000,
+         pvp_wins = 0,
+         pvp_losses = 0,
+         updated_at = now()
+   where session_token = p_token;
+
+  return jsonb_build_object(
+    'ok', true,
+    'era1_pioneer', v_me.era1_pioneer,
+    'active_era', v_cfg.active_era
+  );
+end;
+$$;
+
+-- FUNCAO ADMINISTRATIVA (NAO EXPOSTA AO CLIENTE / ANON):
+-- Rode manualmente no SQL Editor quando quiser encerrar a Era 1 e inaugurar a Era 2:
+--   select public.aw_close_era_1();
+create or replace function public.aw_close_era_1()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_cfg aw_game_config%rowtype;
+  v_rec record;
+  v_rank integer := 0;
+begin
+  select * into v_cfg from aw_game_config where id = 1;
+  if found and v_cfg.era1_closed then
+    return jsonb_build_object('ok', false, 'message', 'Era 1 ja foi encerrada anteriormente.');
+  end if;
+
+  delete from aw_era_hall_of_fame where era_number = 1;
+
+  for v_rec in
+    select
+      player_name,
+      pvp_mmr,
+      team_power,
+      coalesce((save_data->'underworldBoss'->>'level')::integer, 1) as uw_lv,
+      coalesce((save_data->>'prestigeResets')::integer, 0) as p_resets,
+      pvp_wins,
+      pvp_losses,
+      team_snapshot
+    from aw_saves
+    where name_confirmed = true and flagged = false
+    order by pvp_mmr desc, team_power desc, updated_at asc
+    limit 20
+  loop
+    v_rank := v_rank + 1;
+    insert into aw_era_hall_of_fame (
+      era_number, rank_pos, player_name, pvp_mmr, team_power,
+      underworld_level, prestige_resets, pvp_wins, pvp_losses, team_snapshot
+    ) values (
+      1, v_rank, v_rec.player_name, v_rec.pvp_mmr, v_rec.team_power,
+      v_rec.uw_lv, v_rec.p_resets, v_rec.pvp_wins, v_rec.pvp_losses, v_rec.team_snapshot
+    );
+  end loop;
+
+  update aw_saves
+     set era1_pioneer = true,
+         pioneer_kit_claimed = false,
+         pvp_mmr = 1000,
+         pvp_wins = 0,
+         pvp_losses = 0
+   where session_token is not null;
+
+  update aw_game_config
+     set active_era = 2,
+         era1_closed = true,
+         era1_closed_at = now()
+   where id = 1;
+
+  return jsonb_build_object('ok', true, 'hall_of_fame_saved', v_rank, 'active_era', 2);
+end;
+$$;
+
+revoke all on function public.aw_close_era_1() from public, anon, authenticated;
+grant execute on function public.aw_get_hall_of_fame(text) to anon, authenticated;
+grant execute on function public.aw_claim_pioneer_kit(text) to anon, authenticated;
+
+-- Restaura automaticamente contas legitimas que levaram falso-positivo do anti-cheat antigo
+update public.aw_saves
+   set flagged = false,
+       flag_reason = null
+ where flagged = true
+   and flag_reason in ('initial_state_anomaly', 'gems_jump_anomaly', 'underworld_jump_anomaly', 'prestige_jump_anomaly');

@@ -247,8 +247,7 @@ begin
   end if;
 
   update aw_saves
-     set active_device_id = p_device_id,
-         updated_at = now()
+     set active_device_id = p_device_id
    where session_token = p_token;
 
   return jsonb_build_object(

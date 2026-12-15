@@ -2,20 +2,20 @@
 // ANIME WARLORDS — UI & Screen Controller
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS, STELLAR_BANNER_6STAR_IDS, getStellarBannerByIndex } from './data.js?v=99';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS, STELLAR_BANNER_6STAR_IDS, getStellarBannerByIndex, CAMPAIGN_DIFFICULTIES, DIFFICULTY_MAP, WORLD_BOSS_META } from './data.js?v=100';
 import {
   loadState, saveState, resetSave, sanitizeLoadedState, sanitizePlayerName, buildTeamSnapshot, xpForNextLevel, tickEnergy,
   getCharStats, getPvpCharStats, getPvpPrestigeMult, getPvpTeamPower, getLevelUpCost, getMultiLevelUpCost, getMaxAffordableLevels, getTeamPower, getElementMultiplier,
   performGacha, levelUpChar, LEVEL_TRANSFER_RATIO, getLevelTransferPreview, transferCharLevel, awakenChar, awakenAllChars, toggleTeamMember,
   COMBINE_REQUIRED, getCombinableCountByRarity, combineSelectedCards,
-  autoOptimizeTeam, runQuickQuest, claimDailyGift, completeStageVictory, quickFarmStage,
+  autoOptimizeTeam, runQuickQuest, claimDailyGift, getDiffClearedStages, getDiffMaxUnlockedStage, isDifficultyUnlocked, completeStageVictory, quickFarmStage,
   ENERGY_REFILL_COSTS, getEnergyRefillInfo, refillEnergyWithGold,
   getBuildingUpgradeCost, getPendingBuildingIncome, collectBuildingIncome, upgradeBuilding,
   getAchievementState, countClaimableAchievements, claimAchievement,
   getPrestigeDamageMult, getPrestigeResetCost, getScaledStage, performPrestigeReset, getCharCooldown,
   getUnderworldBossState, completeUnderworldVictory,
   getBossWagerConfig, chargeBossWager, grantBossWagerReward, applyEra2PioneerReset, rollLyraD20
-} from './game.js?v=99';
+} from './game.js?v=100';
 import { sfx } from './sfx.js?v=33';
 import { ICONS, elIcon } from './icons.js?v=71';
 import { loadAssetBundle, hydrateGameAssets, resolveAsset } from './assets.js?v=33';
@@ -24,13 +24,17 @@ import {
   syncCloudByToken, rotateCloudCode, generateTransferCode, setCloudEventHandlers,
   updateCloudTeamMeta, setCloudPlayerName, fetchArenaHub,
   arenaTicketAction, reportPvpResult, claimSeasonReward, setPvpOptOut,
-  fetchActiveSeason, fetchHallOfFame, claimEra2PioneerKit
-} from './cloud.js?v=99';
+  fetchActiveSeason, fetchHallOfFame, claimEra2PioneerKit,
+  fetchWorldBossHub, reportWorldBossAttack, claimWorldBossMilestone
+} from './cloud.js?v=100';
 import { initAmbientVfx, setVfxTheme } from './vfx.js?v=96';
 
 let state = loadState();
 let currentTab = 'home';
 let activeChapter = 1;
+let activeDifficulty = 'normal'; // 'normal' | 'hard' | 'nightmare' | 'abyssal'
+let underworldSubTab = 'vaelor'; // 'vaelor' | 'world'
+let worldBossCache = null;
 
 const SEASON_CACHE_KEY = 'aw_active_season_v1';
 let activeSeasonBanner = (() => {
@@ -1881,12 +1885,23 @@ function openLevelTransferModal(targetCharId) {
 // ==========================================
 function renderBattle() {
   const myPower = getTeamPower(state);
-  const maxCleared = (state.clearedStages || []).reduce((m, id) => Math.max(m, Number(id) || 0), 0);
-  if (maxCleared >= (state.maxUnlockedStage || 1) && maxCleared < STAGES.length) {
-    state.maxUnlockedStage = maxCleared + 1;
+  if (!isDifficultyUnlocked(state, activeDifficulty)) {
+    activeDifficulty = 'normal';
+  }
+  const diffCfg = DIFFICULTY_MAP[activeDifficulty] || DIFFICULTY_MAP.normal;
+  const diffCleared = getDiffClearedStages(state, activeDifficulty);
+  const maxCleared = diffCleared.reduce((m, id) => Math.max(m, Number(id) || 0), 0);
+  let diffMaxUnlocked = getDiffMaxUnlockedStage(state, activeDifficulty);
+  if (maxCleared >= diffMaxUnlocked && maxCleared < STAGES.length) {
+    diffMaxUnlocked = maxCleared + 1;
+    if (activeDifficulty === 'normal') state.maxUnlockedStage = diffMaxUnlocked;
+    else {
+      if (!state.difficultyMaxUnlocked) state.difficultyMaxUnlocked = { hard: 1, nightmare: 1, abyssal: 1 };
+      state.difficultyMaxUnlocked[activeDifficulty] = diffMaxUnlocked;
+    }
     saveState(state);
   }
-  const isChapUnlocked = ch => ch.unlocked && (state.maxUnlockedStage || 1) >= (ch.reqStage || 1);
+  const isChapUnlocked = ch => ch.unlocked && diffMaxUnlocked >= (ch.reqStage || 1);
   if (!isChapUnlocked(CHAPTERS.find(c => c.id === activeChapter) || CHAPTERS[0])) {
     activeChapter = 1;
   }
@@ -1896,11 +1911,27 @@ function renderBattle() {
   setVfxTheme(isCelestial ? 'celestial' : isEmerald ? 'emerald' : 'dark');
   const chapterStages = STAGES.filter(st => (st.chapter || 1) === activeChapter);
 
+  const diffBarHtml = CAMPAIGN_DIFFICULTIES.map(d => {
+    const canPick = isDifficultyUnlocked(state, d.id);
+    const isAct = d.id === activeDifficulty;
+    return `
+      <button
+        class="diff-pill ${isAct ? 'active' : ''} ${canPick ? '' : 'locked'}"
+        style="--diff-color:${d.color};"
+        data-diff-id="${d.id}"
+        title="${canPick ? `${d.label} (${d.short})` : d.reqText}"
+      >
+        <span style="color:${isAct ? d.color : 'inherit'};">${d.label}${canPick ? '' : ' 🔒'}</span>
+        <small>${d.short}</small>
+      </button>
+    `;
+  }).join('');
+
   const chapterTabsHtml = CHAPTERS.map(ch => {
     const canOpen = isChapUnlocked(ch);
     const prevStage = STAGES.find(s => s.id === (ch.reqStage || 1) - 1);
     const lockMsg = ch.unlocked
-      ? `Vença a fase ${prevStage ? prevStage.code : 'anterior'} para desbloquear ${ch.title}`
+      ? `Vença a fase ${prevStage ? prevStage.code : 'anterior'} (${diffCfg.label}) para desbloquear ${ch.title}`
       : `${ch.title} (Em breve)`;
     const themeTabCls = ch.theme === 'emerald' ? 'emerald-tab' : ch.theme === 'celestial' ? 'celestial-tab' : '';
     return `
@@ -1925,9 +1956,9 @@ function renderBattle() {
   const chapLabelColor = isCelestial ? '#fef3c7' : isEmerald ? '#6ee7b7' : '#fde047';
 
   const stagesHtml = chapterStages.map(rawSt => {
-    const st = getScaledStage(rawSt, state);
-    const unlocked = st.id <= state.maxUnlockedStage;
-    const cleared = state.clearedStages.includes(st.id);
+    const st = getScaledStage(rawSt, state, activeDifficulty);
+    const unlocked = st.id <= diffMaxUnlocked;
+    const cleared = diffCleared.includes(st.id);
     const el = ELEMENTS[st.element];
     const scaledPower = st.power;
     const ratio = (myPower * getPrestigeDamageMult(state)) / scaledPower;
@@ -1946,6 +1977,7 @@ function renderBattle() {
           </div>
           <div class="stage-name">${st.enemyName}</div>
           ${st.bossAbility ? `<div style="font-size:10px;color:${abilityTextColor};font-weight:800;margin-bottom:2px;">Poder: ${st.bossAbility.name} (${st.bossAbility.desc})</div>` : ''}
+          ${st.hasEnrage ? `<div style="font-size:10px;color:#fb7185;font-weight:800;margin-bottom:2px;">Abissal: Fúria (+20% ATK abaixo de 50% HP)</div>` : ''}
           <div class="stage-meta">
             Poder Inimigo: <strong style="color:${diffColor};">${fmt(scaledPower)} (${diffText})</strong>
           </div>
@@ -1980,7 +2012,7 @@ function renderBattle() {
         <span style="font-size:12px;color:#fb923c;font-weight:800;">Seu Poder: ${fmt(myPower)}</span>
       </div>
 
-      <div style="background:linear-gradient(135deg,rgba(147,51,234,0.22),rgba(15,23,42,0.92));border:1.5px solid rgba(192,132,252,0.45);border-radius:14px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;">
+      <div style="background:linear-gradient(135deg,rgba(147,51,234,0.22),rgba(15,23,42,0.92));border:1.5px solid rgba(192,132,252,0.45);border-radius:14px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;">
         <div style="font-size:11px;line-height:1.45;">
           <div style="font-weight:900;color:#e9d5ff;font-size:12px;">Renascimento #${resets} ${dmgBonusPct > 0 ? `<span style="color:#4ade80;">(+${dmgBonusPct}% Dano)</span>` : ''}</div>
           <div style="color:#cbd5e1;">${currentChap.label}: <strong style="color:#fb7185;">+${resets * hpRatePct}% HP / +${resets * atkRatePct}% ATK</strong> • Sem limite de nível!</div>
@@ -1990,10 +2022,12 @@ function renderBattle() {
         </button>
       </div>
 
+      <div class="diff-bar">${diffBarHtml}</div>
+
       <div class="chapter-tabs">${chapterTabsHtml}</div>
 
       <div style="font-size:11px;color:#cbd5e1;display:flex;justify-content:space-between;align-items:center;">
-        <span><strong style="color:${chapLabelColor};">${currentChap.label}:</strong> ${currentChap.title}</span>
+        <span><strong style="color:${chapLabelColor};">${currentChap.label}:</strong> ${currentChap.title} <strong style="color:${diffCfg.color};">(${diffCfg.label})</strong></span>
         <span style="color:#94a3b8;">${currentChap.range || '1-1 até 1-10'}</span>
       </div>
 
@@ -2002,6 +2036,20 @@ function renderBattle() {
   `;
 
   document.getElementById('btn-open-prestige').onclick = openPrestigeModal;
+
+  screenEl.querySelectorAll('[data-diff-id]').forEach(btn => {
+    btn.onclick = () => {
+      const dId = btn.dataset.diffId;
+      if (!isDifficultyUnlocked(state, dId)) {
+        const cfg = DIFFICULTY_MAP[dId];
+        showToast(cfg?.reqText || 'Dificuldade bloqueada.', 'error');
+        return;
+      }
+      activeDifficulty = dId;
+      sfx.click();
+      renderBattle();
+    };
+  });
 
   screenEl.querySelectorAll('[data-chapter-id]').forEach(btn => {
     btn.onclick = () => {
@@ -2012,14 +2060,14 @@ function renderBattle() {
   });
 
   screenEl.querySelectorAll('[data-stage-id]').forEach(btn => {
-    btn.onclick = () => startAutoBattle(Number(btn.dataset.stageId), false);
+    btn.onclick = () => startAutoBattle(Number(btn.dataset.stageId), false, null, activeDifficulty);
   });
 
   screenEl.querySelectorAll('[data-qfarm-id]').forEach(btn => {
     btn.onclick = () => {
       const stId = Number(btn.dataset.qfarmId);
       const times = Number(btn.dataset.qfarmN) || 5;
-      const res = quickFarmStage(state, stId, times);
+      const res = quickFarmStage(state, stId, times, activeDifficulty);
       if (!res.ok) {
         if (res.needEnergy) openEnergyRefillModal(res.reason);
         else showToast(res.reason, 'error');
@@ -2030,8 +2078,8 @@ function renderBattle() {
       renderBattle();
       showToast(
         res.leveledUp
-          ? `Farm ${res.times}x (${res.stageCode}): Nível ${state.level}! +${fmt(res.goldEarned)}G, +${fmt(res.gemsEarned)} Diamantes e +20 Energia!`
-          : `Farm ${res.times}x (${res.stageCode}): +${fmt(res.goldEarned)}G, +${fmt(res.gemsEarned)} Diamantes e +${fmt(res.xpEarned)} XP!`,
+          ? `Farm ${res.times}x (${res.stageCode} ${diffCfg.label}): Nível ${state.level}! +${fmt(res.goldEarned)}G, +${fmt(res.gemsEarned)} Diamantes e +20 Energia!`
+          : `Farm ${res.times}x (${res.stageCode} ${diffCfg.label}): +${fmt(res.goldEarned)}G, +${fmt(res.gemsEarned)} Diamantes e +${fmt(res.xpEarned)} XP!`,
         'success'
       );
     };
@@ -2087,9 +2135,23 @@ function openPrestigeModal() {
 }
 
 // ==========================================
-// 4B. UNDERWORLD BOSS SCREEN
+// 4B. UNDERWORLD BOSS & WORLD BOSS CO-OP SCREEN
 // ==========================================
-function renderUnderworld() {
+function renderUnderworld(forceWorldReload = false) {
+  const subTabsHtml = `
+    <div class="banner-tabs" style="margin-bottom:10px;">
+      <button class="banner-tab ${underworldSubTab === 'vaelor' ? 'active' : ''}" data-uw-tab="vaelor">${ICONS.boss} Vaelor (Solo)</button>
+      <button class="banner-tab ${underworldSubTab === 'world' ? 'active' : ''}" data-uw-tab="world">${ICONS.star} Chefe Mundial (Co-op)</button>
+    </div>
+  `;
+
+  if (underworldSubTab === 'world') {
+    setVfxTheme('celestial');
+    renderWorldBossHub(subTabsHtml, forceWorldReload);
+    return;
+  }
+
+  setVfxTheme('underworld');
   const boss = getUnderworldBossState(state);
   const el = ELEMENTS[boss.element];
   const weakEl = ELEMENTS[boss.weakTo] || ELEMENTS.light;
@@ -2112,9 +2174,11 @@ function renderUnderworld() {
   screenEl.innerHTML = `
     <div class="screen-pad">
       <div class="section-title">
-        <h2>${ICONS.boss} Underworld Boss</h2>
+        <h2>${ICONS.boss} Submundo &amp; Chefes</h2>
         <span style="font-size:12px;color:#38bdf8;font-weight:800;">Derrotas: ${boss.kills}</span>
       </div>
+
+      ${subTabsHtml}
 
       <div style="background:linear-gradient(180deg,rgba(14,116,144,0.40) 0%,rgba(15,23,42,0.96) 100%);border:2px solid ${boss.isMilestone ? '#facc15' : '#22d3ee'};border-radius:18px;overflow:hidden;box-shadow:0 0 26px ${boss.isMilestone ? 'rgba(250,204,21,0.35)' : 'rgba(34,211,238,0.28)'};">
         <div style="position:relative;aspect-ratio:16/11;overflow:hidden;background:#020617;">
@@ -2180,11 +2244,571 @@ function renderUnderworld() {
     </div>
   `;
 
+  screenEl.querySelectorAll('[data-uw-tab]').forEach(btn => {
+    btn.onclick = () => {
+      underworldSubTab = btn.dataset.uwTab;
+      sfx.click();
+      renderUnderworld(true);
+    };
+  });
+
   document.getElementById('btn-fight-underworld').onclick = () => startAutoBattle(null, true);
   document.getElementById('btn-open-boss-wager').onclick = () => {
     sfx.click();
     openBossWagerModal();
   };
+}
+
+async function renderWorldBossHub(subTabsHtml, forceReload = false) {
+  const bindTabs = () => {
+    screenEl.querySelectorAll('[data-uw-tab]').forEach(btn => {
+      btn.onclick = () => {
+        underworldSubTab = btn.dataset.uwTab;
+        sfx.click();
+        renderUnderworld(true);
+      };
+    });
+  };
+
+  if (!isCloudConfigured()) {
+    screenEl.innerHTML = `
+      <div class="screen-pad">
+        <div class="section-title"><h2>${ICONS.star} Chefe Mundial</h2></div>
+        ${subTabsHtml}
+        <div style="padding:18px;border-radius:14px;background:#0f172a;border:1px solid #334155;text-align:center;color:#94a3b8;font-size:12px;">
+          Conecte o Supabase para participar do Chefe Mundial Cooperativo.
+        </div>
+      </div>
+    `;
+    bindTabs();
+    return;
+  }
+
+  if (!worldBossCache || forceReload) {
+    screenEl.innerHTML = `
+      <div class="screen-pad">
+        <div class="section-title"><h2>${ICONS.star} Chefe Mundial</h2></div>
+        ${subTabsHtml}
+        <div style="padding:28px;text-align:center;color:#94a3b8;font-size:12px;">Sincronizando Chefe Mundial do servidor...</div>
+      </div>
+    `;
+    bindTabs();
+    const res = await fetchWorldBossHub(state.sessionToken);
+    if (!res.ok) {
+      screenEl.innerHTML = `
+        <div class="screen-pad">
+          <div class="section-title"><h2>${ICONS.star} Chefe Mundial</h2></div>
+          ${subTabsHtml}
+          <div style="padding:18px;border-radius:14px;background:#0f172a;border:1px solid #fb7185;color:#fda4af;text-align:center;font-size:12px;">
+            ${escHtml(res.error || 'Erro ao carregar Chefe Mundial. Rode o novo supabase_setup.sql no Supabase.')}
+            <div style="margin-top:10px;"><button class="btn btn-ghost btn-sm" id="btn-wb-retry">Tentar novamente</button></div>
+          </div>
+        </div>
+      `;
+      bindTabs();
+      document.getElementById('btn-wb-retry').onclick = () => renderUnderworld(true);
+      return;
+    }
+    worldBossCache = res;
+  }
+
+  const ev = worldBossCache.event;
+  const me = worldBossCache.me;
+  const top10 = worldBossCache.top10 || [];
+  const bossImg = resolveAsset(WORLD_BOSS_META.img);
+  const hpLeftPct = ev.max_hp > 0 ? Math.max(0, Math.min(100, Math.round((ev.current_hp / ev.max_hp) * 100))) : 0;
+  const countdownTxt = ev.is_ended
+    ? 'EVENTO ENCERRADO'
+    : `Encerra em ${formatCountdown(ev.ends_at, ev.server_now)}`;
+  const canAttack = !ev.is_ended && (me.attacks_left || 0) > 0;
+
+  const milestonesHtml = WORLD_BOSS_META.milestones.map(ms => {
+    const claimed = (me.claimed_milestones || []).includes(ms.pct);
+    const reached = (ev.kills > 0) || ((ev.progress_pct || 0) >= ms.pct);
+    const canClaim = reached && me.participated && !claimed;
+    return `
+      <div style="background:#0f172a;border:1px solid ${claimed ? '#334155' : canClaim ? '#facc15' : reached ? '#4ade8055' : '#1e293b'};border-radius:11px;padding:8px 6px;text-align:center;display:flex;flex-direction:column;gap:3px;">
+        <div style="font-size:11px;font-weight:900;color:${claimed ? '#64748b' : '#fde047'};">Meta ${ms.pct}%</div>
+        <div style="font-size:10px;color:#7dd3fc;font-weight:800;">+${fmt(ms.gems)} 💎</div>
+        <div style="font-size:9px;color:#4ade80;font-weight:700;">+${fmt(ms.gold)}G</div>
+        <button class="btn ${canClaim ? 'btn-gold' : 'btn-ghost'} btn-sm" data-wb-claim="${ms.pct}"
+          style="margin-top:3px;padding:4px 4px;font-size:10px;" ${canClaim ? '' : 'disabled'}>
+          ${claimed ? 'Resgatado' : canClaim ? 'Resgatar' : reached ? 'Ataque 1x' : 'Bloqueado'}
+        </button>
+      </div>
+    `;
+  }).join('');
+
+  const top10Html = top10.length === 0
+    ? `<div style="padding:14px;text-align:center;color:#94a3b8;font-size:11px;">Nenhum ataque registrado ainda. Seja o primeiro a desafiar Astralys!</div>`
+    : top10.map(row => {
+      const rColor = row.rank === 1 ? '#fde047' : row.rank === 2 ? '#e2e8f0' : row.rank === 3 ? '#fb923c' : '#94a3b8';
+      return `
+        <div style="display:grid;grid-template-columns:28px 1fr auto;align-items:center;gap:8px;padding:7px 9px;border-radius:10px;background:${row.is_me ? 'rgba(168,85,247,0.22)' : '#0f172a'};border:1px solid ${row.is_me ? '#c084fc' : row.rank <= 3 ? rColor + '55' : '#1e293b'};margin-bottom:5px;">
+          <div style="font-size:12px;font-weight:900;color:${rColor};text-align:center;">#${row.rank}</div>
+          <div style="min-width:0;">
+            <div style="font-size:12px;font-weight:900;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escHtml(row.player_name)} ${row.is_me ? '<span style="color:#e9d5ff;font-size:10px;">(Você)</span>' : ''}</div>
+            <div style="font-size:10px;color:#94a3b8;">Melhor ataque: ${fmt(row.best_hit)}</div>
+          </div>
+          <div style="text-align:right;">
+            <div style="font-size:12px;font-weight:900;color:#fde047;">${fmt(row.total_damage)}</div>
+            <div style="font-size:9px;color:#94a3b8;">DANO TOTAL</div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+  screenEl.innerHTML = `
+    <div class="screen-pad">
+      <div class="section-title">
+        <h2>${ICONS.star} Chefe Mundial (Co-op)</h2>
+        <button class="btn btn-ghost btn-sm" id="btn-wb-refresh" style="padding:4px 8px;font-size:10px;">Atualizar</button>
+      </div>
+
+      ${subTabsHtml}
+
+      <div style="background:linear-gradient(180deg,rgba(88,28,135,0.45) 0%,rgba(15,23,42,0.97) 100%);border:2px solid ${ev.is_ended ? '#64748b' : '#fef08a'};border-radius:18px;overflow:hidden;box-shadow:0 0 28px rgba(168,85,247,0.35);margin-bottom:12px;">
+        <div style="position:relative;aspect-ratio:16/11;overflow:hidden;background:#020617;">
+          <img src="${bossImg}" alt="${WORLD_BOSS_META.name}" style="width:100%;height:100%;object-fit:cover;object-position:50% 25%;" />
+          <div style="position:absolute;inset:0;background:linear-gradient(180deg,rgba(2,6,23,0.12) 32%,rgba(15,23,42,0.97) 100%);"></div>
+          <div style="position:absolute;top:10px;left:10px;right:10px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;align-items:center;">
+            <div style="display:flex;gap:5px;flex-wrap:wrap;">
+              <span style="background:linear-gradient(135deg,#7c3aed,#c084fc);color:#fff;font-size:10px;font-weight:900;padding:3px 8px;border-radius:99px;">TIER ${ev.boss_tier}</span>
+              <span style="background:rgba(15,23,42,0.88);border:1px solid #facc15;color:#fde047;font-size:10px;font-weight:800;padding:3px 8px;border-radius:99px;">Abates: ${ev.kills}</span>
+            </div>
+            <span style="background:${ev.is_ended ? 'rgba(225,29,72,0.85)' : 'rgba(15,23,42,0.9)'};border:1px solid ${ev.is_ended ? '#fda4af' : '#fef08a'};color:${ev.is_ended ? '#fff' : '#fef08a'};font-size:10px;font-weight:900;padding:3px 8px;border-radius:99px;">${countdownTxt}</span>
+          </div>
+          <div style="position:absolute;bottom:10px;left:12px;right:12px;">
+            <div style="font-size:18px;font-weight:900;color:#fff;text-shadow:0 2px 10px #000;">${WORLD_BOSS_META.name}</div>
+            <div style="font-size:11px;color:#e9d5ff;">${WORLD_BOSS_META.title} • HP compartilhado por todo o servidor</div>
+          </div>
+        </div>
+
+        <div style="padding:12px;">
+          <div style="margin-bottom:10px;">
+            <div style="display:flex;justify-content:space-between;font-size:11px;font-weight:800;margin-bottom:4px;">
+              <span style="color:#e9d5ff;">HP Global (Tier ${ev.boss_tier})</span>
+              <span style="color:#fef08a;">${fmt(ev.current_hp)} / ${fmt(ev.max_hp)} (${hpLeftPct}%)</span>
+            </div>
+            <div class="hp-bar-wrap" style="height:14px;">
+              <div class="hp-bar-fill" style="width:${hpLeftPct}%;background:linear-gradient(90deg,#a855f7,#facc15);"></div>
+            </div>
+            <div style="font-size:10px;color:#94a3b8;margin-top:4px;text-align:center;">
+              Dano total do servidor: <strong style="color:#fff;">${fmt(ev.total_damage_dealt || 0)}</strong> • Quando cai, renasce com +65% HP!
+            </div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:10px;text-align:center;">
+            <div style="background:#0f172a;border:1px solid #334155;border-radius:10px;padding:7px 4px;">
+              <div style="font-size:9px;color:#94a3b8;font-weight:800;">SEU DANO</div>
+              <div style="font-size:12px;font-weight:900;color:#fde047;">${fmt(me.total_damage || 0)}</div>
+            </div>
+            <div style="background:#0f172a;border:1px solid #334155;border-radius:10px;padding:7px 4px;">
+              <div style="font-size:9px;color:#94a3b8;font-weight:800;">SUA POSIÇÃO</div>
+              <div style="font-size:12px;font-weight:900;color:#e9d5ff;">${me.rank ? `#${me.rank}` : 'Sem dano'}</div>
+            </div>
+            <div style="background:#0f172a;border:1px solid #334155;border-radius:10px;padding:7px 4px;">
+              <div style="font-size:9px;color:#94a3b8;font-weight:800;">ATAQUES HOJE</div>
+              <div style="font-size:12px;font-weight:900;color:${canAttack ? '#4ade80' : '#fb7185'};">${me.attacks_left || 0} / ${me.attacks_max || 3}</div>
+            </div>
+          </div>
+
+          <button class="btn ${canAttack ? 'btn-gold' : 'btn-ghost'}" id="btn-attack-world-boss" style="width:100%;padding:12px;font-size:13px;" ${canAttack ? '' : 'disabled'}>
+            ${ev.is_ended
+              ? 'Evento de 5 Dias Encerrado (Ataque Desabilitado)'
+              : (me.attacks_left || 0) <= 0
+                ? 'Ataques Diários Esgotados (0/3)'
+                : `Atacar Dragão Estelar (${me.attacks_left}/3 hoje • 10 Rodadas)`
+            }
+          </button>
+        </div>
+      </div>
+
+      <div style="background:#0b1220;border:1px solid #334155;border-radius:14px;padding:11px;margin-bottom:12px;">
+        <div style="font-size:12px;font-weight:900;color:#fde047;margin-bottom:6px;">Baús de Meta Global (Todos os Participantes)</div>
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;">
+          ${milestonesHtml}
+        </div>
+      </div>
+
+      <div style="background:#0b1220;border:1px solid #334155;border-radius:14px;padding:11px;">
+        <div style="font-size:12px;font-weight:900;color:#e9d5ff;margin-bottom:8px;">Top 10 Dano no Chefe Mundial</div>
+        ${top10Html}
+      </div>
+    </div>
+  `;
+
+  bindTabs();
+  document.getElementById('btn-wb-refresh').onclick = () => { sfx.click(); renderUnderworld(true); };
+
+  document.getElementById('btn-attack-world-boss')?.addEventListener('click', () => {
+    if (!canAttack) return;
+    startWorldBossBattle(ev);
+  });
+
+  screenEl.querySelectorAll('[data-wb-claim]').forEach(btn => {
+    btn.onclick = async () => {
+      const pct = Number(btn.dataset.wbClaim);
+      btn.disabled = true;
+      const cRes = await claimWorldBossMilestone(state.sessionToken, pct);
+      if (!cRes.ok) {
+        btn.disabled = false;
+        showToast(cRes.error || 'Erro ao resgatar baú.', 'error');
+        return;
+      }
+      state.gems += Number(cRes.gems || 0);
+      state.gold += Number(cRes.gold || 0);
+      saveState(state);
+      sfx.victory();
+      updateHUD();
+      showToast(`Meta ${pct}% resgatada: +${fmt(cRes.gems)} Diamantes e +${fmt(cRes.gold)}G!`, 'success');
+      renderUnderworld(true);
+    };
+  });
+}
+
+function startWorldBossBattle(ev) {
+  if (!state.team || state.team.length === 0) {
+    showToast('Monte uma equipe antes de atacar o Chefe Mundial!', 'error');
+    return;
+  }
+  sfx.click();
+  sfx.setBgmMode('battle');
+
+  const maxRounds = WORLD_BOSS_META.maxRounds || 10;
+  const allies = state.team.map(id => {
+    const base = CHAR_MAP[id];
+    const stats = getCharStats(id, state.owned[id]);
+    return {
+      id,
+      name: base.name,
+      element: base.element,
+      skill: base.skill,
+      skillMult: base.skillMult ?? 1.4,
+      skillCooldown: getCharCooldown(base),
+      skillCritBonus: base.skillCritBonus || 0,
+      skillEffects: Array.isArray(base.skillEffects) ? base.skillEffects : [],
+      mythicPassive: base.mythicPassive || null,
+      flameStacks: 0,
+      img: base.img,
+      rarity: base.rarity,
+      atk: stats.atk,
+      def: stats.def,
+      maxHp: stats.hp,
+      hp: stats.hp,
+      shield: 0,
+      atkBuffPct: 0,
+      atkBuffTurns: 0,
+      turns: 0,
+    };
+  });
+
+  // Britta 6★ Mythic Passive: 15% starting team shield
+  if (allies.some(a => a.mythicPassive?.id === 'hill_fortress')) {
+    allies.forEach(a => { a.shield = Math.max(a.shield, Math.round(a.maxHp * 0.15)); });
+  }
+
+  // Fair boss ATK scaled gently to the player's avg HP so both newcomers and 4M veterans play epic multi-round combos
+  const avgAllyHp = allies.reduce((s, a) => s + a.maxHp, 0) / Math.max(1, allies.length);
+  const bossBaseAtk = Math.max(80, Math.round(avgAllyHp * 0.14));
+  const bossImg = resolveAsset(WORLD_BOSS_META.img);
+
+  const boss = {
+    name: WORLD_BOSS_META.name,
+    element: WORLD_BOSS_META.element,
+    defBreakPct: 0,
+    defBreakTurns: 0,
+    dotDmg: 0,
+    dotTurns: 0,
+  };
+
+  let totalDamageDealt = 0;
+  let round = 1;
+  let turnIdx = 0;
+  battleActive = true;
+
+  const alliesHtml = allies.map((a, i) => `
+    <div class="ally-fighter" id="ally-${i}" style="position:relative;">
+      <div class="rarity-${a.rarity}" style="border-radius:11px;padding:2px;">
+        <div class="img-clip square"><img class="face-focus" src="${a.img}" alt="${a.name}" style="${faceStyle(CHAR_MAP[a.id], 1.42)}" /></div>
+      </div>
+      <div style="font-size:10px;font-weight:800;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${elIcon(a.element)} ${a.name}</div>
+      <div class="hp-bar-wrap" style="height:9px;margin-top:3px;position:relative;">
+        <div class="hp-bar-fill ally" style="width:100%;"></div>
+        <div class="hp-shield-bar" style="width:0%;"></div>
+      </div>
+    </div>
+  `).join('');
+
+  openModal(`
+    <div class="arena-box world-boss-arena" id="arena-box" style="position:relative;overflow:hidden;">
+      <div class="arena-top-bar">
+        <span style="font-size:12px;font-weight:900;color:#fef08a;" id="wb-round-lbl">CHEFE MUNDIAL • Rodada 1/${maxRounds}</span>
+        <div style="display:flex;gap:6px;">
+          <button class="btn btn-ghost btn-sm" id="btn-wb-speed">${battleSpeed}x</button>
+          <button class="btn btn-danger btn-sm" id="btn-wb-finish">Encerrar</button>
+        </div>
+      </div>
+
+      <div class="enemy-zone" id="enemy-zone" style="position:relative;">
+        <img class="enemy-portrait" id="enemy-img" src="${bossImg}" alt="${boss.name}" style="border-color:#fef08a;box-shadow:0 0 24px rgba(192,132,252,0.7);" />
+        <div style="font-size:15px;font-weight:900;margin-top:6px;color:#fff;">
+          ${elIcon(boss.element)} ${boss.name} (Tier ${ev.boss_tier})
+        </div>
+        <div style="margin-top:6px;padding:6px 12px;border-radius:10px;background:rgba(15,23,42,0.88);border:1.5px solid #facc15;display:inline-block;">
+          <span style="font-size:10px;color:#cbd5e1;font-weight:800;">DANO TOTAL CAUSADO: </span>
+          <strong id="wb-total-dmg" style="font-size:16px;color:#fde047;">0</strong>
+        </div>
+      </div>
+
+      <div class="battle-log" id="battle-log">Cause o máximo de dano possível em ${maxRounds} rodadas contra Astralys!</div>
+
+      <div class="arena-allies">${alliesHtml}</div>
+    </div>
+  `, false);
+
+  document.getElementById('btn-wb-speed').onclick = () => {
+    cycleBattleSpeed();
+    document.getElementById('btn-wb-speed').textContent = `${battleSpeed}x`;
+  };
+  document.getElementById('btn-wb-finish').onclick = () => {
+    if (battleActive) concludeWorldBoss();
+  };
+
+  function spawnWbFloat(text, color = '#fde047', isBig = false) {
+    const zone = document.getElementById('enemy-zone');
+    if (!zone) return;
+    const d = document.createElement('div');
+    d.className = 'floating-dmg';
+    d.style.color = color;
+    d.style.fontSize = isBig ? '25px' : '20px';
+    d.style.textShadow = `0 2px 10px ${color}99, 0 2px 4px #000`;
+    d.textContent = text;
+    zone.appendChild(d);
+    setTimeout(() => d.remove(), 760);
+  }
+
+  function updateAlliesBars() {
+    allies.forEach((a, i) => {
+      const card = document.getElementById(`ally-${i}`);
+      if (!card) return;
+      const fill = card.querySelector('.hp-bar-fill');
+      const sh = card.querySelector('.hp-shield-bar');
+      if (fill) fill.style.width = `${Math.max(0, Math.round((a.hp / a.maxHp) * 100))}%`;
+      if (sh) sh.style.width = `${Math.min(100, Math.round((a.shield / a.maxHp) * 100))}%`;
+      if (a.hp <= 0) card.classList.add('ko');
+      else card.classList.remove('ko');
+    });
+  }
+  updateAlliesBars();
+
+  async function concludeWorldBoss() {
+    if (!battleActive) return;
+    battleActive = false;
+    sfx.setBgmMode('lobby');
+    sfx.victory();
+    const finalDmg = Math.max(1, Math.round(totalDamageDealt));
+    openModal(`
+      <div class="modal-box" style="text-align:center;">
+        <div style="padding:18px;color:#cbd5e1;font-size:12px;">Registrando <strong>${fmt(finalDmg)}</strong> de dano no servidor...</div>
+      </div>
+    `, false);
+    const res = await reportWorldBossAttack(state.sessionToken, finalDmg);
+    worldBossCache = null;
+    if (!res.ok) {
+      openModal(`
+        <div class="modal-box" style="text-align:center;">
+          <h3 style="color:#fb7185;margin-bottom:8px;">Não foi possível registrar</h3>
+          <p style="font-size:12px;color:#cbd5e1;margin-bottom:12px;">${escHtml(res.error || 'Erro de conexão com o servidor.')}</p>
+          <button class="btn btn-primary" id="btn-wb-close-err" style="width:100%;">Voltar</button>
+        </div>
+      `);
+      document.getElementById('btn-wb-close-err').onclick = () => { closeModal(); renderUnderworld(true); };
+      return;
+    }
+
+    openModal(`
+      <div class="modal-box" style="text-align:center;">
+        <div>${ICONS.trophy}</div>
+        <h2 style="color:#fde047;margin:4px 0;">${res.killed_boss ? 'DRAGÃO ESTELAR ABATIDO!' : 'ATAQUE REGISTRADO!'}</h2>
+        <p style="font-size:12px;color:#cbd5e1;margin-bottom:10px;">
+          ${res.killed_boss
+            ? `Você desferiu o golpe final! Astralys renasceu mais forte no <strong>Tier ${res.boss_tier}</strong> (${fmt(res.max_hp)} HP)!`
+            : `Seu dano foi somado à barra global do servidor contra Astralys!`
+          }
+        </p>
+        <div style="background:#0f172a;border:1.5px solid #facc15;border-radius:12px;padding:12px;margin-bottom:12px;">
+          <div style="font-size:10px;color:#94a3b8;font-weight:800;">DANO CAUSADO NESTA LUTA</div>
+          <div style="font-size:22px;font-weight:900;color:#fde047;">${fmt(res.damage_recorded)}</div>
+          <div style="font-size:11px;color:#e9d5ff;margin-top:4px;">Ataques restantes hoje: <strong>${res.attacks_left}/3</strong></div>
+        </div>
+        <button class="btn btn-gold" id="btn-wb-done" style="width:100%;">Ver Placar do Servidor</button>
+      </div>
+    `);
+    document.getElementById('btn-wb-done').onclick = () => { closeModal(); renderUnderworld(true); };
+  }
+
+  function stepWorldBoss() {
+    if (!battleActive) return;
+    const alive = allies.filter(a => a.hp > 0);
+    if (alive.length === 0 || round > maxRounds) {
+      concludeWorldBoss();
+      return;
+    }
+
+    const logEl = document.getElementById('battle-log');
+    const dmgEl = document.getElementById('wb-total-dmg');
+    const roundEl = document.getElementById('wb-round-lbl');
+    const enemyImg = document.getElementById('enemy-img');
+    if (roundEl) roundEl.textContent = `CHEFE MUNDIAL • Rodada ${round}/${maxRounds}`;
+
+    if (turnIdx < allies.length) {
+      const ally = allies[turnIdx];
+      const idx = turnIdx;
+      turnIdx += 1;
+      if (ally.hp <= 0) { stepWorldBoss(); return; }
+
+      ally.turns += 1;
+      const cd = ally.skillCooldown || 2;
+      const isSkill = ((ally.turns - 1) % cd === 0);
+      let activeMult = isSkill ? ally.skillMult : 1.0;
+      const effects = isSkill ? (ally.skillEffects || []) : [];
+      let d20Res = null;
+      if (isSkill && effects.some(ef => ef.type === 'd20_roll')) {
+        d20Res = rollLyraD20(ally.mythicPassive?.id === 'dnd_advantage');
+        activeMult = d20Res.mult;
+        spawnD20Popup(d20Res);
+      }
+      const isNoDmg = isSkill && activeMult <= 0;
+      let extraCrit = isSkill ? ally.skillCritBonus : 0;
+      for (const ef of effects) {
+        if (ef.type === 'crit') extraCrit += Number(ef.value || 0);
+      }
+
+      const atkBuffMult = 1 + (ally.atkBuffTurns > 0 ? ally.atkBuffPct : 0);
+      if (ally.atkBuffTurns > 0) {
+        ally.atkBuffTurns -= 1;
+        if (ally.atkBuffTurns === 0) ally.atkBuffPct = 0;
+      }
+      const { mult } = getElementMultiplier(ally.element, boss.element);
+      const hikariAura = allies.some(a => a.hp > 0 && a.mythicPassive?.id === 'team_atk_aura') ? 1.15 : 1.0;
+      let kaelStack = 1.0;
+      if (ally.mythicPassive?.id === 'immortal_flame') {
+        if (boss.dotTurns > 0 && ally.flameStacks < 5) ally.flameStacks += 1;
+        kaelStack = 1 + ally.flameStacks * 0.08;
+      }
+      const raikaPierce = ally.mythicPassive?.id === 'void_double_strike' ? 1.15 : 1.0;
+      const danteBonus = ally.mythicPassive?.id === 'eclipse_wound' ? 1.20 : 1.0;
+      const critMult = ally.mythicPassive?.id === 'immortal_flame' ? 2.0 : 1.5;
+      const defBreak = 1 + (boss.defBreakTurns > 0 ? boss.defBreakPct : 0);
+      const prestigeMult = getPrestigeDamageMult(state);
+      const isCrit = !isNoDmg && (Boolean(d20Res?.guaranteedCrit) || Math.random() < (0.16 + extraCrit));
+      let dmg = isNoDmg
+        ? 0
+        : Math.max(1, Math.round(ally.atk * prestigeMult * atkBuffMult * hikariAura * kaelStack * raikaPierce * danteBonus * activeMult * mult * defBreak * (isCrit ? critMult : 1) * (0.92 + Math.random() * 0.16)));
+
+      if (!isNoDmg && ally.mythicPassive?.id === 'void_double_strike' && Math.random() < 0.25) {
+        dmg += Math.max(1, Math.round(dmg * 0.55));
+      }
+      totalDamageDealt += dmg;
+
+      // Apply ally skill utility effects
+      if (d20Res) {
+        if (d20Res.defBreak > 0) { boss.defBreakPct = Math.max(boss.defBreakPct, d20Res.defBreak); boss.defBreakTurns = 2; }
+        if (d20Res.selfShield > 0) ally.shield = Math.max(ally.shield, Math.round(ally.maxHp * d20Res.selfShield));
+        if (d20Res.teamAtkBuff > 0) allies.forEach(a => { if (a.hp > 0) { a.atkBuffPct = Math.max(a.atkBuffPct, d20Res.teamAtkBuff); a.atkBuffTurns = 2; } });
+      }
+      if (ally.mythicPassive?.id === 'tidal_regen') {
+        const liv = allies.filter(a => a.hp > 0).sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp));
+        if (liv[0]) liv[0].hp = Math.min(liv[0].maxHp, liv[0].hp + Math.round(liv[0].maxHp * 0.06));
+      }
+      if (isSkill) {
+        for (const ef of effects) {
+          const val = Number(ef.value || 0);
+          if (ef.type === 'lifesteal' && dmg > 0) ally.hp = Math.min(ally.maxHp, ally.hp + Math.round(dmg * val));
+          else if (ef.type === 'shield') ally.shield = Math.max(ally.shield, Math.round(ally.maxHp * val));
+          else if (ef.type === 'shield_team') allies.forEach(a => { if (a.hp > 0) a.shield = Math.max(a.shield, Math.round(a.maxHp * val)); });
+          else if (ef.type === 'atk_buff') allies.forEach(a => { if (a.hp > 0) { a.atkBuffPct = Math.max(a.atkBuffPct, val); a.atkBuffTurns = Math.max(a.atkBuffTurns, ef.turns || 2); } });
+          else if (ef.type === 'def_break') { boss.defBreakPct = Math.max(boss.defBreakPct, val); boss.defBreakTurns = Math.max(boss.defBreakTurns, ef.turns || 2); }
+          else if (ef.type === 'dot') { boss.dotDmg = Math.max(boss.dotDmg, Math.round(ally.atk * prestigeMult * atkBuffMult * val)); boss.dotTurns = Math.max(boss.dotTurns, ef.turns || 2); }
+          else if (ef.type === 'heal_ally') {
+            const liv = allies.filter(a => a.hp > 0).sort((a, b) => (a.hp / a.maxHp) - (b.hp / b.maxHp));
+            if (liv[0]) liv[0].hp = Math.min(liv[0].maxHp, liv[0].hp + Math.round(liv[0].maxHp * val));
+          } else if (ef.type === 'heal_team') {
+            allies.forEach(a => { if (a.hp > 0) a.hp = Math.min(a.maxHp, a.hp + Math.round(a.maxHp * val)); });
+          } else if (ef.type === 'revive') {
+            const fallen = allies.find(a => a.hp <= 0);
+            if (fallen) fallen.hp = Math.max(1, Math.round(fallen.maxHp * (ef.revivePct || 0.35)));
+            allies.forEach(a => { if (a.hp > 0) a.hp = Math.min(a.maxHp, a.hp + Math.round(a.maxHp * val)); });
+          }
+        }
+      }
+
+      const elColor = ELEMENTS[ally.element].color;
+      const allyCard = document.getElementById(`ally-${idx}`);
+      allyCard?.classList.add('attacking');
+      if (!isNoDmg) enemyImg?.classList.add('hit');
+      setTimeout(() => { allyCard?.classList.remove('attacking'); enemyImg?.classList.remove('hit'); }, 200);
+
+      if (!isNoDmg) {
+        sfx.hit(isSkill || isCrit);
+        spawnWbFloat(`-${fmt(dmg)}${isCrit ? ' CRIT!' : ''}`, elColor, isSkill || isCrit);
+      } else {
+        sfx.click();
+      }
+      if (dmgEl) dmgEl.textContent = fmt(totalDamageDealt);
+      updateAlliesBars();
+      if (logEl) {
+        logEl.innerHTML = isNoDmg
+          ? `<strong>${ally.name}</strong> ativou <strong style="color:${elColor};">${ally.skill}</strong>!`
+          : `<strong>${ally.name}</strong> ${isSkill ? `usou <strong style="color:${elColor};">${ally.skill}</strong>` : 'atacou'} causando <strong style="color:#fde047;">${fmt(dmg)}</strong>!`;
+      }
+    } else {
+      // Astralys end-of-round attack (gentle ramp so combos shine)
+      turnIdx = 0;
+      const elenaRed = allies.some(a => a.hp > 0 && a.mythicPassive?.id === 'dawn_bastion') ? 0.85 : 1.0;
+      const roundScale = 1 + (round - 1) * 0.14;
+      const isStarStorm = (round % 3 === 0);
+      const targets = isStarStorm ? alive : [alive[Math.floor(Math.random() * alive.length)]];
+      const hitMult = isStarStorm ? 0.65 : 1.0;
+      let reflTotal = 0;
+
+      targets.forEach(t => {
+        const raw = Math.max(10, Math.round(bossBaseAtk * roundScale * hitMult * elenaRed * (0.9 + Math.random() * 0.2)));
+        let abs = 0;
+        if (t.shield > 0) { abs = Math.min(t.shield, raw); t.shield -= abs; }
+        const real = Math.max(0, raw - abs);
+        t.hp = Math.max(0, t.hp - real);
+        if (real > 0 && t.mythicPassive?.id === 'hill_fortress') {
+          reflTotal += Math.max(1, Math.round(real * 0.25));
+        }
+      });
+
+      if (reflTotal > 0) totalDamageDealt += reflTotal;
+      if (boss.dotTurns > 0) {
+        totalDamageDealt += boss.dotDmg;
+        boss.dotTurns -= 1;
+        if (boss.dotTurns === 0) boss.dotDmg = 0;
+      }
+      if (boss.defBreakTurns > 0) {
+        boss.defBreakTurns -= 1;
+        if (boss.defBreakTurns === 0) boss.defBreakPct = 0;
+      }
+      if (dmgEl) dmgEl.textContent = fmt(totalDamageDealt);
+      updateAlliesBars();
+      sfx.hit(isStarStorm);
+      if (logEl) {
+        logEl.innerHTML = isStarStorm
+          ? `<strong style="color:#e9d5ff;">${boss.name}</strong> disparou <strong style="color:#fef08a;">Tempestade Estelar</strong> em toda a equipe! (Rodada ${round}/${maxRounds})`
+          : `<strong style="color:#e9d5ff;">${boss.name}</strong> contra-atacou <strong>${targets[0].name}</strong>! (Rodada ${round}/${maxRounds})`;
+      }
+      round += 1;
+    }
+
+    setTimeout(stepWorldBoss, getBattleDelay(520));
+  }
+
+  setTimeout(stepWorldBoss, 450);
 }
 
 function openBossWagerModal() {
@@ -2358,7 +2982,7 @@ function openExtremeWagerPicker(contract) {
   });
 }
 
-function startAutoBattle(stageId, isUnderworld = false, wagerContract = null) {
+function startAutoBattle(stageId, isUnderworld = false, wagerContract = null, diffId = 'normal') {
   let stage;
   if (wagerContract) {
     const ab = wagerContract.tier === 'extreme'
@@ -2404,7 +3028,11 @@ function startAutoBattle(stageId, isUnderworld = false, wagerContract = null) {
     const rawStage = STAGES.find(s => s.id === stageId);
     if (!rawStage) return;
     activeChapter = rawStage.chapter || 1;
-    stage = getScaledStage(rawStage, state);
+    const dId = DIFFICULTY_MAP[diffId] ? diffId : activeDifficulty;
+    stage = getScaledStage(rawStage, state, dId);
+    if (dId !== 'normal') {
+      stage.code = `${rawStage.code} (${stage.difficultyLabel})`;
+    }
   }
 
   if (stage.energyCost > 0 && state.energy < stage.energyCost) {
@@ -2480,6 +3108,7 @@ function startAutoBattle(stageId, isUnderworld = false, wagerContract = null) {
     isUnderworld: Boolean(stage.isUnderworld),
     isMilestone: Boolean(stage.isMilestone),
     hasAbyssDrain: Boolean(stage.hasAbyssDrain),
+    hasEnrage: Boolean(stage.hasEnrage),
     elementRiftBonus: stage.elementRiftBonus || 0,
     enraged: false,
     enrageMult: 1.0,
@@ -2867,15 +3496,15 @@ function startAutoBattle(stageId, isUnderworld = false, wagerContract = null) {
         }
       }
 
-      // Underworld Boss Phase 2: Enrage below 50% HP (+20% ATK)
+      // Underworld Boss & Abissal Campaign Bosses: Enrage below 50% HP (+20% ATK)
       let justEnraged = false;
-      if (enemy.isUnderworld && !enemy.enraged && enemy.hp > 0 && (enemy.hp / enemy.maxHp) <= 0.50) {
+      if ((enemy.isUnderworld || enemy.hasEnrage) && !enemy.enraged && enemy.hp > 0 && (enemy.hp / enemy.maxHp) <= 0.50) {
         enemy.enraged = true;
         enemy.enrageMult = 1.20;
         justEnraged = true;
         document.getElementById('arena-box')?.classList.add('enraged');
         triggerArenaShake();
-        showToast('FÚRIA DO SUBMUNDO! Vaelor despertou +20% ATK!', 'error');
+        showToast(`FÚRIA! ${enemy.name} despertou +20% ATK!`, 'error');
       }
 
       const updateAllyBar = (a, aIdx, flashHeal = false) => {
@@ -3440,20 +4069,25 @@ function startAutoBattle(stageId, isUnderworld = false, wagerContract = null) {
         document.getElementById('btn-vic-uw-next').onclick = () => startAutoBattle(null, true);
         return;
       }
-      const rew = completeStageVictory(state, stage.id);
+      const dId = stage.difficultyId || 'normal';
+      const rew = completeStageVictory(state, stage.id, dId);
       updateHUD();
       const nextStage = STAGES.find(s => s.id === stage.id + 1);
+      const unlockDiffHtml = rew.unlockedDifficulty
+        ? `<div style="margin-top:6px;padding:6px 8px;border-radius:8px;background:rgba(250,204,21,0.16);border:1px solid ${rew.unlockedDifficulty.color};color:${rew.unlockedDifficulty.color};font-size:12px;font-weight:900;">Nova Dificuldade Liberada: ${rew.unlockedDifficulty.label} (${rew.unlockedDifficulty.short})!</div>`
+        : '';
 
       openModal(`
         <div class="modal-box" style="text-align:center;">
           <div>${ICONS.trophy}</div>
           <h2 style="color:#fde047;margin:4px 0;">VITÓRIA!</h2>
-          <p style="font-size:12px;color:#cbd5e1;margin-bottom:12px;">Você derrotou <strong>${stage.enemyName}</strong>!</p>
+          <p style="font-size:12px;color:#cbd5e1;margin-bottom:12px;">Você derrotou <strong>${stage.enemyName}</strong>${dId !== 'normal' ? ` (${stage.difficultyLabel})` : ''}!</p>
           <div style="background:#0f172a;border-radius:12px;padding:12px;margin-bottom:12px;font-size:13px;line-height:1.9;">
             <div>${ICONS.gold} Ouro: <strong style="color:#4ade80;">+${fmt(rew.goldEarned)}G</strong></div>
             <div>${ICONS.gem} Gemas: <strong style="color:#38bdf8;">+${fmt(rew.gemsEarned)}</strong> ${rew.isFirstClear ? '<span style="color:#fde047;">(Bônus 1ª vez!)</span>' : ''}</div>
             <div>${ICONS.star} Experiência: <strong>+${fmt(rew.xpEarned)} XP</strong></div>
             ${rew.leveledUp ? '<div style="color:#fde047;font-weight:900;margin-top:4px;">SUBIU DE NÍVEL! (+50 Gemas e +20 Energia!)</div>' : ''}
+            ${unlockDiffHtml}
           </div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
             <button class="btn btn-ghost" id="btn-vic-back">Voltar</button>
@@ -3466,8 +4100,8 @@ function startAutoBattle(stageId, isUnderworld = false, wagerContract = null) {
       `);
 
       document.getElementById('btn-vic-back').onclick = () => { closeModal(); renderScreen(); };
-      document.getElementById('btn-vic-next')?.addEventListener('click', () => startAutoBattle(nextStage.id));
-      document.getElementById('btn-vic-again')?.addEventListener('click', () => startAutoBattle(stage.id));
+      document.getElementById('btn-vic-next')?.addEventListener('click', () => startAutoBattle(nextStage.id, false, null, dId));
+      document.getElementById('btn-vic-again')?.addEventListener('click', () => startAutoBattle(stage.id, false, null, dId));
     } else {
       sfx.defeat();
       const wagerLostTxt = stage.wagerContract
@@ -4939,7 +5573,7 @@ async function bootApp() {
   const fillEl = document.getElementById('boot-bar-fill');
   const pctEl = document.getElementById('boot-pct');
 
-  await loadAssetBundle('assets/bundle.pak?v=96', pct => {
+  await loadAssetBundle('assets/bundle.pak?v=100', pct => {
     if (fillEl) fillEl.style.width = `${pct}%`;
     if (pctEl) pctEl.textContent = `Carregando recursos... ${pct}%`;
   });

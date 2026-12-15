@@ -306,3 +306,26 @@ export async function claimEra2PioneerKit(token) {
     p_token: token,
   });
 }
+
+// ==========================================
+// CHEFE MUNDIAL COOPERATIVO (100M+ HP, 5 DIAS)
+// ==========================================
+export async function fetchWorldBossHub(token) {
+  return callRpc('aw_get_world_boss_hub', {
+    p_token: token || null,
+  });
+}
+
+export async function reportWorldBossAttack(token, damage) {
+  return callRpc('aw_report_world_boss_attack', {
+    p_token: token,
+    p_damage: Math.max(0, Math.floor(Number(damage) || 0)),
+  });
+}
+
+export async function claimWorldBossMilestone(token, milestonePct) {
+  return callRpc('aw_claim_world_boss_milestone', {
+    p_token: token,
+    p_milestone: Math.floor(Number(milestonePct) || 0),
+  });
+}

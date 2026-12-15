@@ -2,8 +2,8 @@
 // ANIME WARLORDS — State, Gacha & Mechanics
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS, STELLAR_BANNER_6STAR_IDS } from './data.js?v=99';
-import { generateSessionToken, generateTransferCode, scheduleCloudSave, updateCloudTeamMeta } from './cloud.js?v=99';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS, STELLAR_BANNER_6STAR_IDS, CAMPAIGN_DIFFICULTIES, DIFFICULTY_MAP } from './data.js?v=100';
+import { generateSessionToken, generateTransferCode, scheduleCloudSave, updateCloudTeamMeta } from './cloud.js?v=100';
 
 const SAVE_KEY = 'anime_warlords_save_v1';
 const ENERGY_REGEN_SECONDS = 25; // Fast & fun regen (1 energy every 25s)
@@ -36,8 +36,11 @@ export function createInitialState() {
     team: ['hana', 'mio'], // Up to 4 characters
     featuredId: 'hana',
     homeSlideshow: false,
-    clearedStages: [], // array of stage ids
+    clearedStages: [], // array of stage ids (Normal)
     maxUnlockedStage: 1,
+    difficultyCleared: { hard: [], nightmare: [], abyssal: [] },
+    difficultyMaxUnlocked: { hard: 1, nightmare: 1, abyssal: 1 },
+    unlockedDifficulties: ['normal'],
     dailyBonusClaimedDate: null,
     energyRefillsToday: 0,
     energyRefillDate: null,
@@ -103,6 +106,28 @@ export function sanitizeLoadedState(parsed) {
   if (maxCleared >= (merged.maxUnlockedStage || 1) && maxCleared < STAGES.length) {
     merged.maxUnlockedStage = maxCleared + 1;
   }
+  merged.difficultyCleared = {
+    hard: Array.isArray(merged.difficultyCleared?.hard) ? merged.difficultyCleared.hard : [],
+    nightmare: Array.isArray(merged.difficultyCleared?.nightmare) ? merged.difficultyCleared.nightmare : [],
+    abyssal: Array.isArray(merged.difficultyCleared?.abyssal) ? merged.difficultyCleared.abyssal : [],
+  };
+  merged.difficultyMaxUnlocked = {
+    hard: Math.max(1, Number(merged.difficultyMaxUnlocked?.hard) || 1),
+    nightmare: Math.max(1, Number(merged.difficultyMaxUnlocked?.nightmare) || 1),
+    abyssal: Math.max(1, Number(merged.difficultyMaxUnlocked?.abyssal) || 1),
+  };
+  for (const dId of ['hard', 'nightmare', 'abyssal']) {
+    const mc = merged.difficultyCleared[dId].reduce((m, id) => Math.max(m, Number(id) || 0), 0);
+    if (mc >= merged.difficultyMaxUnlocked[dId] && mc < STAGES.length) {
+      merged.difficultyMaxUnlocked[dId] = mc + 1;
+    }
+  }
+  const uSet = new Set(Array.isArray(merged.unlockedDifficulties) ? merged.unlockedDifficulties : ['normal']);
+  uSet.add('normal');
+  if ((merged.clearedStages || []).includes(10) || merged.difficultyCleared.hard.length > 0) uSet.add('hard');
+  if (merged.difficultyCleared.hard.includes(20) || merged.difficultyCleared.nightmare.length > 0) uSet.add('nightmare');
+  if (merged.difficultyCleared.nightmare.includes(30) || merged.difficultyCleared.abyssal.length > 0) uSet.add('abyssal');
+  merged.unlockedDifficulties = Array.from(uSet);
   return merged;
 }
 
@@ -651,35 +676,76 @@ export function claimDailyGift(state) {
   return { ok: true, gems: 500, gold: 2000 };
 }
 
-export function completeStageVictory(state, stageId) {
+export function getDiffClearedStages(state, diffId = 'normal') {
+  if (!diffId || diffId === 'normal') return state.clearedStages || [];
+  if (!state.difficultyCleared) state.difficultyCleared = { hard: [], nightmare: [], abyssal: [] };
+  if (!Array.isArray(state.difficultyCleared[diffId])) state.difficultyCleared[diffId] = [];
+  return state.difficultyCleared[diffId];
+}
+
+export function getDiffMaxUnlockedStage(state, diffId = 'normal') {
+  if (!diffId || diffId === 'normal') return state.maxUnlockedStage || 1;
+  if (!state.difficultyMaxUnlocked) state.difficultyMaxUnlocked = { hard: 1, nightmare: 1, abyssal: 1 };
+  return Math.max(1, Number(state.difficultyMaxUnlocked[diffId]) || 1);
+}
+
+export function isDifficultyUnlocked(state, diffId = 'normal') {
+  if (!diffId || diffId === 'normal') return true;
+  if (Array.isArray(state.unlockedDifficulties) && state.unlockedDifficulties.includes(diffId)) return true;
+  const cfg = DIFFICULTY_MAP[diffId];
+  if (!cfg || !cfg.reqDiff) return true;
+  return getDiffClearedStages(state, cfg.reqDiff).includes(cfg.reqStage);
+}
+
+export function completeStageVictory(state, stageId, diffId = 'normal') {
   const baseStage = STAGES.find(s => s.id === stageId);
   if (!baseStage) return null;
-  const stage = getScaledStage(baseStage, state);
-  const isFirstClear = !state.clearedStages.includes(stageId);
+  const activeDiff = DIFFICULTY_MAP[diffId] ? diffId : 'normal';
+  const stage = getScaledStage(baseStage, state, activeDiff);
+  const clearedArr = getDiffClearedStages(state, activeDiff);
+  const isFirstClear = !clearedArr.includes(stageId);
   const goldEarned = stage.rewardGold;
   const gemsEarned = stage.rewardGems + (isFirstClear ? stage.firstClearGems : 0);
   state.gold += goldEarned;
   state.gems += gemsEarned;
   state.totalVictories = (state.totalVictories || 0) + 1;
   if (isFirstClear) {
-    state.clearedStages.push(stageId);
+    clearedArr.push(stageId);
   }
-  if (stageId >= state.maxUnlockedStage && stageId < STAGES.length) {
-    state.maxUnlockedStage = stageId + 1;
+  if (activeDiff === 'normal') {
+    if (stageId >= state.maxUnlockedStage && stageId < STAGES.length) {
+      state.maxUnlockedStage = stageId + 1;
+    }
+  } else {
+    if (!state.difficultyMaxUnlocked) state.difficultyMaxUnlocked = { hard: 1, nightmare: 1, abyssal: 1 };
+    const curMax = state.difficultyMaxUnlocked[activeDiff] || 1;
+    if (stageId >= curMax && stageId < STAGES.length) {
+      state.difficultyMaxUnlocked[activeDiff] = stageId + 1;
+    }
+  }
+  // Check if clearing this stage unlocks a new Campaign Difficulty
+  let unlockedDifficulty = null;
+  if (!Array.isArray(state.unlockedDifficulties)) state.unlockedDifficulties = ['normal'];
+  for (const d of CAMPAIGN_DIFFICULTIES) {
+    if (d.reqDiff === activeDiff && d.reqStage === stageId && !state.unlockedDifficulties.includes(d.id)) {
+      state.unlockedDifficulties.push(d.id);
+      unlockedDifficulty = d;
+    }
   }
   const leveledUp = grantXp(state, stage.rewardXp);
   saveState(state);
-  return { goldEarned, gemsEarned, xpEarned: stage.rewardXp, isFirstClear, leveledUp };
+  return { goldEarned, gemsEarned, xpEarned: stage.rewardXp, isFirstClear, leveledUp, unlockedDifficulty };
 }
 
-export function quickFarmStage(state, stageId, times = 5) {
+export function quickFarmStage(state, stageId, times = 5, diffId = 'normal') {
   const n = Math.max(1, Math.min(20, Math.floor(Number(times) || 5)));
   const baseStage = STAGES.find(s => s.id === stageId);
   if (!baseStage) return { ok: false, reason: 'Fase não encontrada.' };
-  if (!(state.clearedStages || []).includes(stageId)) {
-    return { ok: false, reason: 'Vença esta fase pelo menos 1 vez antes de usar Farm Rápido.' };
+  const activeDiff = DIFFICULTY_MAP[diffId] ? diffId : 'normal';
+  if (!getDiffClearedStages(state, activeDiff).includes(stageId)) {
+    return { ok: false, reason: 'Vença esta fase pelo menos 1 vez nesta dificuldade antes de usar Farm Rápido.' };
   }
-  const stage = getScaledStage(baseStage, state);
+  const stage = getScaledStage(baseStage, state, activeDiff);
   const totalEnergy = stage.energyCost * n;
   if (state.energy < totalEnergy) {
     return { ok: false, needEnergy: totalEnergy, reason: `Energia insuficiente! Precisa de ${totalEnergy} de Energia.` };
@@ -849,9 +915,9 @@ export function getCharCooldown(charOrId) {
   return c?.skillCooldown || 2;
 }
 
-export function getScaledStage(stage, state) {
+export function getScaledStage(stage, state, diffId = 'normal') {
   const resets = state.prestigeResets || 0;
-  if (resets <= 0) return stage;
+  const diff = DIFFICULTY_MAP[diffId] || DIFFICULTY_MAP.normal;
   const chap = stage.chapter || 1;
   const hpRate = chap >= 3 ? 0.22 : chap === 2 ? 0.20 : 0.18;
   const atkRate = chap >= 3 ? 0.28 : chap === 2 ? 0.24 : 0.14;
@@ -860,11 +926,16 @@ export function getScaledStage(stage, state) {
   const xpRate = chap >= 3 ? 0.26 : chap === 2 ? 0.22 : 0.15;
   return {
     ...stage,
-    power: Math.round(stage.power * (1 + resets * powerRate)),
-    hp: Math.round(stage.hp * (1 + resets * hpRate)),
-    atk: Math.round(stage.atk * (1 + resets * atkRate)),
-    rewardGold: Math.round(stage.rewardGold * (1 + resets * goldRate)),
-    rewardXp: Math.round(stage.rewardXp * (1 + resets * xpRate)),
+    difficultyId: diff.id,
+    difficultyLabel: diff.label,
+    hasEnrage: Boolean(diff.hasEnrage && stage.isBoss),
+    power: Math.round(stage.power * diff.multPower * (1 + resets * powerRate)),
+    hp: Math.round(stage.hp * diff.multHp * (1 + resets * hpRate)),
+    atk: Math.round(stage.atk * diff.multAtk * (1 + resets * atkRate)),
+    rewardGold: Math.round(stage.rewardGold * diff.multGold * (1 + resets * goldRate)),
+    rewardGems: Math.round(stage.rewardGems * diff.multGems),
+    firstClearGems: Math.round(stage.firstClearGems * diff.multFirstGems),
+    rewardXp: Math.round(stage.rewardXp * diff.multXp * (1 + resets * xpRate)),
   };
 }
 

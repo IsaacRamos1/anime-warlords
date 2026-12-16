@@ -2,7 +2,7 @@
 // ANIME WARLORDS — UI & Screen Controller
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS, STELLAR_BANNER_6STAR_IDS, getStellarBannerByIndex, CAMPAIGN_DIFFICULTIES, DIFFICULTY_MAP, WORLD_BOSS_META } from './data.js?v=100';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, GUILD_EXPEDITIONS, ACHIEVEMENTS, GACHA_COSTS, STELLAR_BANNER_6STAR_IDS, getStellarBannerByIndex, CAMPAIGN_DIFFICULTIES, DIFFICULTY_MAP, WORLD_BOSS_META } from './data.js?v=102';
 import {
   loadState, saveState, resetSave, sanitizeLoadedState, sanitizePlayerName, buildTeamSnapshot, xpForNextLevel, tickEnergy,
   getCharStats, getPvpCharStats, getPvpPrestigeMult, getPvpTeamPower, getLevelUpCost, getMultiLevelUpCost, getMaxAffordableLevels, getTeamPower, getElementMultiplier,
@@ -10,12 +10,14 @@ import {
   COMBINE_REQUIRED, getCombinableCountByRarity, combineSelectedCards,
   autoOptimizeTeam, runQuickQuest, claimDailyGift, getDiffClearedStages, getDiffMaxUnlockedStage, isDifficultyUnlocked, completeStageVictory, quickFarmStage,
   ENERGY_REFILL_COSTS, getEnergyRefillInfo, refillEnergyWithGold,
-  getBuildingUpgradeCost, getPendingBuildingIncome, collectBuildingIncome, upgradeBuilding,
+  getBuildingUpgradeCost, getBuildingMultiUpgradeCost, getBuildingSingleRate, getBuildingGuardianBonus, getHeroGuardianPowerForBuilding, getCitadelBonuses,
+  getPendingBuildingIncome, collectBuildingIncome, upgradeBuilding, assignBuildingGuardian,
+  getActiveExpeditionStatus, startGuildExpedition, claimGuildExpedition,
   getAchievementState, countClaimableAchievements, claimAchievement,
   getPrestigeDamageMult, getPrestigeResetCost, getScaledStage, performPrestigeReset, getCharCooldown,
   getUnderworldBossState, completeUnderworldVictory,
   getBossWagerConfig, chargeBossWager, grantBossWagerReward, applyEra2PioneerReset, rollLyraD20
-} from './game.js?v=100';
+} from './game.js?v=102';
 import { sfx } from './sfx.js?v=33';
 import { ICONS, elIcon } from './icons.js?v=71';
 import { loadAssetBundle, hydrateGameAssets, resolveAsset } from './assets.js?v=33';
@@ -26,7 +28,7 @@ import {
   arenaTicketAction, reportPvpResult, claimSeasonReward, setPvpOptOut,
   fetchActiveSeason, fetchHallOfFame, claimEra2PioneerKit,
   fetchWorldBossHub, reportWorldBossAttack, claimWorldBossMilestone
-} from './cloud.js?v=100';
+} from './cloud.js?v=102';
 import { initAmbientVfx, setVfxTheme } from './vfx.js?v=96';
 
 let state = loadState();
@@ -213,13 +215,14 @@ function updateHUD() {
     state.energy < state.maxEnergy ? `(+1 em ${secondsToNext}s)` : 'CHEIA';
   animateHudNum('hud-power', getTeamPower(state));
 
-  // Notification dot on Missões nav tab if any achievement is claimable or buildings have loot
+  // Notification dot on Missões nav tab if any achievement is claimable, expedition done, or buildings have loot
   const questsNavBtn = document.querySelector('.nav-btn[data-tab="quests"]');
   if (questsNavBtn) {
     const claimableCount = countClaimableAchievements(state);
     const pending = getPendingBuildingIncome(state);
+    const expStatus = getActiveExpeditionStatus(state);
     const buildingsUnlocked = (state.level || 1) >= BUILDINGS_UNLOCK_LEVEL || (state.prestigeResets || 0) > 0;
-    const hasAlert = claimableCount > 0 || (buildingsUnlocked && (pending.gold >= 50 || pending.gems >= 1));
+    const hasAlert = claimableCount > 0 || Boolean(expStatus?.done) || (buildingsUnlocked && (pending.gold >= 50 || pending.gems >= 1));
     let dot = questsNavBtn.querySelector('.nav-dot');
     if (hasAlert && !dot) {
       dot = document.createElement('span');
@@ -1670,13 +1673,14 @@ function openCharModal(charId) {
   const affordEl = document.getElementById('up-afford-badge');
   const presetBtns = Array.from(modalRoot.querySelectorAll('[data-up-preset]'));
 
+  const levelDiscountPct = getCitadelBonuses(state).levelCostDiscountPct;
   const syncUpgradePanel = () => {
     let targetLevels = upCount;
     let totalCost = 0;
     let canAfford = false;
 
     if (upMode === 'max') {
-      const maxInfo = getMaxAffordableLevels(entry.level, c.rarity, state.gold, 500);
+      const maxInfo = getMaxAffordableLevels(entry.level, c.rarity, state.gold, 500, levelDiscountPct);
       targetLevels = maxInfo.levels;
       totalCost = maxInfo.totalCost;
       canAfford = maxInfo.levels >= 1;
@@ -1684,7 +1688,7 @@ function openCharModal(charId) {
     } else {
       targetLevels = Math.max(1, Math.min(500, Math.floor(Number(upCount) || 1)));
       upCount = targetLevels;
-      totalCost = getMultiLevelUpCost(entry.level, c.rarity, targetLevels);
+      totalCost = getMultiLevelUpCost(entry.level, c.rarity, targetLevels, levelDiscountPct);
       canAfford = state.gold >= totalCost;
       if (inputUp && document.activeElement !== inputUp) inputUp.value = targetLevels;
     }
@@ -1776,7 +1780,7 @@ function openCharModal(charId) {
 
   document.getElementById('btn-level-up').onclick = () => {
     const qty = upMode === 'max'
-      ? getMaxAffordableLevels(entry.level, c.rarity, state.gold, 500).levels
+      ? getMaxAffordableLevels(entry.level, c.rarity, state.gold, 500, levelDiscountPct).levels
       : upCount;
     if (qty < 1) {
       showToast('Ouro insuficiente para evoluir!', 'error');
@@ -2476,9 +2480,14 @@ function startWorldBossBattle(ev) {
   sfx.setBgmMode('battle');
 
   const maxRounds = WORLD_BOSS_META.maxRounds || 10;
+  const citadel = getCitadelBonuses(state);
+  const cAtkMult = 1 + citadel.pveAtkBonusPct / 100;
+  const cDefMult = 1 + citadel.pveDefBonusPct / 100;
+  const cHpMult = 1 + citadel.pveHpBonusPct / 100;
   const allies = state.team.map(id => {
     const base = CHAR_MAP[id];
     const stats = getCharStats(id, state.owned[id]);
+    const boostedHp = Math.round(stats.hp * cHpMult);
     return {
       id,
       name: base.name,
@@ -2492,10 +2501,10 @@ function startWorldBossBattle(ev) {
       flameStacks: 0,
       img: base.img,
       rarity: base.rarity,
-      atk: stats.atk,
-      def: stats.def,
-      maxHp: stats.hp,
-      hp: stats.hp,
+      atk: Math.round(stats.atk * cAtkMult),
+      def: Math.round(stats.def * cDefMult),
+      maxHp: boostedHp,
+      hp: boostedHp,
       shield: 0,
       atkBuffPct: 0,
       atkBuffTurns: 0,
@@ -3048,10 +3057,15 @@ function startAutoBattle(stageId, isUnderworld = false, wagerContract = null, di
   sfx.click();
   sfx.setBgmMode('battle');
 
-  // Build live fighter state
+  // Build live fighter state (with Citadel PvE Forge & Academy bonuses!)
+  const citadel = getCitadelBonuses(state);
+  const cAtkMult = 1 + citadel.pveAtkBonusPct / 100;
+  const cDefMult = 1 + citadel.pveDefBonusPct / 100;
+  const cHpMult = 1 + citadel.pveHpBonusPct / 100;
   const allies = state.team.map(id => {
     const base = CHAR_MAP[id];
     const stats = getCharStats(id, state.owned[id]);
+    const boostedHp = Math.round(stats.hp * cHpMult);
     return {
       id,
       name: base.name,
@@ -3076,10 +3090,10 @@ function startAutoBattle(stageId, isUnderworld = false, wagerContract = null, di
       blindPct: 0,
       img: base.img,
       rarity: base.rarity,
-      atk: stats.atk,
-      def: stats.def,
-      maxHp: stats.hp,
-      hp: stats.hp,
+      atk: Math.round(stats.atk * cAtkMult),
+      def: Math.round(stats.def * cDefMult),
+      maxHp: boostedHp,
+      hp: boostedHp,
       shield: 0,
       atkBuffPct: 0,
       atkBuffTurns: 0,
@@ -4132,13 +4146,25 @@ function startAutoBattle(stageId, isUnderworld = false, wagerContract = null, di
 // ==========================================
 // 5. QUESTS, BUILDINGS & ACHIEVEMENTS SCREEN
 // ==========================================
+function formatDurationShort(ms) {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
 function renderQuests() {
   const today = new Date().toISOString().slice(0, 10);
   const dailyAvailable = state.dailyBonusClaimedDate !== today;
   const claimableAch = countClaimableAchievements(state);
   const buildingsUnlocked = (state.level || 1) >= BUILDINGS_UNLOCK_LEVEL || (state.prestigeResets || 0) > 0;
   const pending = getPendingBuildingIncome(state);
+  const expStatus = getActiveExpeditionStatus(state);
   const hasBuildingLoot = buildingsUnlocked && (pending.gold >= 1 || pending.gems >= 1);
+  const hasBuildingAlert = hasBuildingLoot || Boolean(expStatus?.done);
 
   const subTabsHtml = `
     <div class="sub-tabs-3">
@@ -4147,7 +4173,7 @@ function renderQuests() {
       </button>
       <button class="sub-tab-btn ${questsSubTab === 'buildings' ? 'active' : ''}" data-qtab="buildings">
         ${ICONS.castle} Prédios${buildingsUnlocked ? '' : ' 🔒'}
-        ${hasBuildingLoot ? '<span class="tab-count-badge">!</span>' : ''}
+        ${hasBuildingAlert ? '<span class="tab-count-badge">!</span>' : ''}
       </button>
       <button class="sub-tab-btn ${questsSubTab === 'achievements' ? 'active' : ''}" data-qtab="achievements">
         ${ICONS.trophySm} Metas
@@ -4190,61 +4216,189 @@ function renderQuests() {
   } else if (questsSubTab === 'buildings') {
     if (!buildingsUnlocked) {
       bodyHtml = `
-        <div class="income-collector-card" style="text-align:center;border-color:#475569;padding:24px 16px;">
-          <div style="font-size:34px;">🔒</div>
-          <h3 style="color:#fde047;margin:4px 0;">Prédios Bloqueados</h3>
-          <p style="font-size:12px;color:#cbd5e1;line-height:1.5;">
-            Alcance o <strong>Nível ${BUILDINGS_UNLOCK_LEVEL} de Comandante</strong> para desbloquear a Mina de Ouro, Taverna e Santuário de Cristais!
+        <div class="income-collector-card" style="text-align:center;border-color:#475569;padding:22px 16px;">
+          <h3 style="color:#fde047;margin:0 0 6px;">Cidadela Bloqueada</h3>
+          <p style="font-size:12px;color:#cbd5e1;margin:0;">
+            Libera no <strong>Nível ${BUILDINGS_UNLOCK_LEVEL}</strong> (atual: <strong style="color:#fde047;">Nv.${state.level}</strong>).
           </p>
-          <div style="font-size:12px;color:#94a3b8;margin-top:4px;">
-            Seu nível atual: <strong style="color:#fde047;">Nível ${state.level} / ${BUILDINGS_UNLOCK_LEVEL}</strong>
-          </div>
         </div>
       `;
     } else {
+      const citadel = getCitadelBonuses(state);
+      const fillPct = pending.maxHours > 0 ? Math.min(100, Math.round((pending.elapsedHours / pending.maxHours) * 100)) : 0;
+
+      const citadelBonusesHtml = `
+        <div class="citadel-summary">
+          <div class="citadel-summary-head">
+            <span>${ICONS.castle} Bônus da Cidadela</span>
+            <span style="font-size:9px;color:#94a3b8;font-weight:700;">Permanentes</span>
+          </div>
+          <div class="citadel-stats-grid">
+            <div class="citadel-stat-chip">
+              <span>PvE ATK/DEF</span>
+              <strong style="color:#fb923c;">+${citadel.pveAtkBonusPct}%</strong>
+            </div>
+            <div class="citadel-stat-chip">
+              <span>PvE HP</span>
+              <strong style="color:#4ade80;">+${citadel.pveHpBonusPct}%</strong>
+            </div>
+            <div class="citadel-stat-chip">
+              <span>Upar Herói</span>
+              <strong style="color:#fde047;">-${citadel.levelCostDiscountPct}%G</strong>
+            </div>
+            <div class="citadel-stat-chip">
+              <span>Loot Batalha</span>
+              <strong style="color:#7dd3fc;">+${citadel.battleGoldBonusPct}%G</strong>
+            </div>
+            <div class="citadel-stat-chip">
+              <span>Energia</span>
+              <strong style="color:#facc15;">+${citadel.bonusMaxEnergy} • ${citadel.energyRegenSeconds}s</strong>
+            </div>
+            <div class="citadel-stat-chip">
+              <span>Estoque</span>
+              <strong style="color:#c084fc;">${citadel.maxOfflineHours}h</strong>
+            </div>
+          </div>
+        </div>
+      `;
+
+      let expeditionHtml = '';
+      if (expStatus) {
+        const heroesThumbs = (expStatus.heroIds || []).map(id => {
+          const c = CHAR_MAP[id];
+          if (!c) return '';
+          return `<img src="${resolveAsset(c.img)}" alt="${c.name}" style="width:28px;height:28px;border-radius:7px;object-fit:cover;object-position:${c.facePos || '50% 22%'};border:1.5px solid ${RARITIES[c.rarity]?.color || '#64748b'};" />`;
+        }).join('');
+        expeditionHtml = `
+          <div class="citadel-exp-box" style="border-color:${expStatus.done ? '#4ade80' : expStatus.cfg.color};">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+              <div>
+                <div style="font-size:12px;font-weight:900;color:#fff;">${expStatus.cfg.name}</div>
+                <div style="font-size:10px;color:${expStatus.done ? '#4ade80' : '#cbd5e1'};font-weight:700;">
+                  ${expStatus.done ? 'Pronta para resgatar!' : `${formatDurationShort(expStatus.remainingMs)} • ${expStatus.cfg.cardHint}`}
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <div style="display:flex;gap:3px;">${heroesThumbs}</div>
+                ${expStatus.done
+                  ? `<button class="btn btn-green btn-sm" id="btn-claim-expedition">Resgatar</button>`
+                  : `<button class="btn btn-ghost btn-sm" id="btn-refresh-expedition" style="font-size:10px;padding:4px 7px;">↻</button>`
+                }
+              </div>
+            </div>
+            <div class="ach-prog-bg" style="height:6px;">
+              <div class="ach-prog-fill" style="width:${expStatus.progressPct}%;background:${expStatus.done ? '#4ade80' : expStatus.cfg.color};"></div>
+            </div>
+          </div>
+        `;
+      } else {
+        const expCards = GUILD_EXPEDITIONS.map(ex => {
+          const hrs = Math.round(ex.durationMinutes / 60);
+          const shortCard = ex.id === 'exp_patrol' ? '2★-4★' : ex.id === 'exp_ruins' ? '3★-5★' : '4★-5★';
+          return `
+            <div class="citadel-exp-tile" style="--exp-color:${ex.color}66;">
+              <div style="font-size:11px;font-weight:900;color:${ex.color};">${hrs}h • ${ex.heroSlots} Heróis</div>
+              <div style="font-size:10px;color:#4ade80;font-weight:800;">${fmt(ex.baseGold)}G+</div>
+              <div style="font-size:10px;color:#7dd3fc;font-weight:800;">${ex.baseGems}+ 💎</div>
+              <div style="font-size:9px;color:#fde047;font-weight:800;">Carta ${shortCard}</div>
+              <button class="btn btn-purple btn-sm" data-open-exp="${ex.id}" style="margin-top:3px;padding:4px 6px;font-size:10px;">Enviar</button>
+            </div>
+          `;
+        }).join('');
+        expeditionHtml = `
+          <div class="citadel-exp-box">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:7px;">
+              <span style="font-size:11px;font-weight:900;color:#e9d5ff;">Expedições da Guilda</span>
+              <span style="font-size:9px;color:#94a3b8;">Heróis livres no time</span>
+            </div>
+            <div class="citadel-exp-grid">${expCards}</div>
+          </div>
+        `;
+      }
+
       const buildingsHtml = BUILDINGS.map(b => {
         const lv = state.buildings?.[b.id] || 0;
         const isMax = lv >= b.maxLevel;
-        const cost = getBuildingUpgradeCost(b, lv);
-        const canBuy = !isMax && state.gold >= cost;
+        const cost1 = getBuildingUpgradeCost(b, lv);
+        const multi5 = getBuildingMultiUpgradeCost(b, lv, 5);
+        const canBuy1 = !isMax && state.gold >= cost1;
+        const canBuy5 = !isMax && multi5.count > 1 && state.gold >= multi5.cost;
+        const rate = getBuildingSingleRate(state, b);
+        const gInfo = getBuildingGuardianBonus(state, b);
+        const guardian = gInfo.charId ? CHAR_MAP[gInfo.charId] : null;
+        const prefEl = ELEMENTS[b.preferredElement];
+
         const rateParts = [];
-        if (b.goldPerHour > 0) rateParts.push(`${ICONS.gold} +${fmt(b.goldPerHour * Math.max(1, lv))}G/h`);
-        if (b.gemsPerHour > 0) rateParts.push(`${ICONS.gem} +${b.gemsPerHour * Math.max(1, lv)}/h`);
+        if (b.goldPerHour > 0) rateParts.push(`${ICONS.gold} ${fmt(lv > 0 ? rate.goldPerHour : b.goldPerHour)}/h`);
+        if (b.gemsPerHour > 0) rateParts.push(`${ICONS.gem} ${lv > 0 ? rate.gemsPerHour : b.gemsPerHour}/h`);
 
         return `
-          <div class="quest-card">
-            <div class="quest-info">
-              <h3>${ICONS.castle} ${b.name} <span style="color:#fde047;font-size:12px;">Lv.${lv}/${b.maxLevel}</span></h3>
-              <p>${b.desc}</p>
-              <p style="color:#4ade80;font-weight:700;margin-top:4px;">
-                ${lv === 0 ? `Nível 1: ${rateParts.join(' • ')}` : `Produção atual: ${rateParts.join(' • ')}`}
-              </p>
+          <div class="citadel-build-card" style="--b-color:${prefEl.color};">
+            <div class="citadel-build-top">
+              <div style="flex:1;min-width:0;">
+                <div class="citadel-build-title">
+                  <span>${b.name}</span>
+                  <span class="citadel-lv-pill">Nv.${lv}/${b.maxLevel}</span>
+                  <span style="font-size:10px;color:${prefEl.color};">${elIcon(b.preferredElement)}</span>
+                </div>
+                <div style="font-size:10px;color:#7dd3fc;font-weight:700;margin-top:3px;">${b.bonusLabel}</div>
+                <div style="font-size:11px;color:#4ade80;font-weight:800;margin-top:2px;">${rateParts.join(' • ')}</div>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:4px;min-width:78px;">
+                <button class="btn ${lv === 0 ? 'btn-green' : 'btn-gold'} btn-sm" data-build-id="${b.id}" data-build-n="1" ${canBuy1 ? '' : 'disabled'} style="font-size:10px;padding:5px 6px;line-height:1.2;">
+                  ${isMax ? 'MÁX' : `${lv === 0 ? 'Criar' : '+1x'} • ${fmt(cost1)}G`}
+                </button>
+                ${!isMax && multi5.count > 1 ? `
+                  <button class="btn btn-purple btn-sm" data-build-id="${b.id}" data-build-n="${multi5.count}" ${canBuy5 ? '' : 'disabled'} style="font-size:9px;padding:3px 5px;">
+                    +${multi5.count}x • ${fmt(multi5.cost)}G
+                  </button>
+                ` : ''}
+              </div>
             </div>
-            <button class="btn ${lv === 0 ? 'btn-green' : 'btn-gold'} btn-sm" data-build-id="${b.id}" ${canBuy ? '' : 'disabled'}>
-              ${isMax ? 'MÁX' : `${lv === 0 ? 'Construir' : 'Evoluir'}<br/>${fmt(cost)}G`}
-            </button>
+
+            <div class="citadel-guardian-row">
+              <div style="display:flex;align-items:center;gap:7px;min-width:0;">
+                ${guardian ? `
+                  <img src="${resolveAsset(guardian.img)}" alt="${guardian.name}" style="width:28px;height:28px;border-radius:7px;object-fit:cover;object-position:${guardian.facePos || '50% 22%'};border:1.5px solid ${RARITIES[guardian.rarity]?.color || '#64748b'};" />
+                  <div style="min-width:0;">
+                    <div style="font-size:11px;font-weight:900;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${guardian.name}</div>
+                    <div style="font-size:9.5px;color:#4ade80;font-weight:800;">
+                      +${gInfo.totalPct}% ${gInfo.elementMatch ? '<span style="color:#fde047;">• Sinergia</span>' : ''}
+                    </div>
+                  </div>
+                ` : `
+                  <span style="font-size:10px;color:#94a3b8;">Sem Guardião • <strong style="color:${prefEl.color};">${prefEl.name} +25%</strong></span>
+                `}
+              </div>
+              <button class="btn btn-ghost btn-sm" data-guardian-build="${b.id}" style="white-space:nowrap;font-size:10px;padding:4px 8px;">
+                ${guardian ? 'Trocar' : 'Alocar'}
+              </button>
+            </div>
           </div>
         `;
       }).join('');
 
       bodyHtml = `
-        <div class="income-collector-card">
-          <div class="income-row">
+        ${citadelBonusesHtml}
+        <div class="income-collector-card" style="padding:10px;margin-bottom:10px;">
+          <div class="income-row" style="margin-bottom:6px;">
             <div>
-              <div style="font-size:12px;font-weight:800;color:#fde047;">Renda Passiva Acumulada (máx. ${pending.maxHours}h)</div>
-              <div style="font-size:11px;color:#94a3b8;margin-top:2px;">
-                Taxa atual: ${ICONS.gold} ${fmt(pending.goldPerHour)}G/h • ${ICONS.gem} ${pending.gemsPerHour}/h
-              </div>
+              <div style="font-size:12px;font-weight:900;color:#fde047;">Renda Passiva <span style="font-size:10px;color:#94a3b8;font-weight:700;">(${pending.elapsedHours.toFixed(1)}h / ${pending.maxHours}h)</span></div>
+              <div style="font-size:10px;color:#94a3b8;">${ICONS.gold} ${fmt(pending.goldPerHour)}/h • ${ICONS.gem} ${pending.gemsPerHour}/h</div>
             </div>
             <button class="btn btn-green btn-sm" id="btn-collect-income" ${hasBuildingLoot ? '' : 'disabled'}>
               Coletar
             </button>
           </div>
-          <div style="display:flex;gap:12px;background:rgba(2,6,23,0.65);border-radius:10px;padding:8px 10px;font-size:13px;font-weight:800;">
+          <div class="ach-prog-bg" style="height:5px;margin-bottom:7px;">
+            <div class="ach-prog-fill" style="width:${fillPct}%;background:linear-gradient(90deg,#4ade80,#facc15);"></div>
+          </div>
+          <div style="display:flex;justify-content:space-between;background:rgba(2,6,23,0.65);border-radius:9px;padding:6px 10px;font-size:12px;font-weight:900;">
             <span style="color:#4ade80;">${ICONS.gold} +${fmt(pending.gold)}G</span>
             <span style="color:#38bdf8;">${ICONS.gem} +${fmt(pending.gems)}</span>
           </div>
         </div>
+        ${expeditionHtml}
         ${buildingsHtml}
       `;
     }
@@ -4334,16 +4488,65 @@ function renderQuests() {
 
   screenEl.querySelectorAll('[data-build-id]').forEach(btn => {
     btn.onclick = () => {
-      const res = upgradeBuilding(state, btn.dataset.buildId);
+      const n = Number(btn.dataset.buildN) || 1;
+      const res = upgradeBuilding(state, btn.dataset.buildId, n);
       if (!res.ok) {
-        showToast(res.reason);
+        showToast(res.reason, 'error');
         return;
       }
       sfx.upgrade();
       updateHUD();
       renderQuests();
-      showToast(`Prédio evoluído para o Nível ${res.newLevel}!`);
+      showToast(`Prédio evoluído +${res.gained}x para o Nível ${res.newLevel}!`, 'success');
     };
+  });
+
+  screenEl.querySelectorAll('[data-guardian-build]').forEach(btn => {
+    btn.onclick = () => {
+      sfx.click();
+      openBuildingGuardianModal(btn.dataset.guardianBuild);
+    };
+  });
+
+  screenEl.querySelectorAll('[data-open-exp]').forEach(btn => {
+    btn.onclick = () => {
+      sfx.click();
+      openExpeditionLaunchModal(btn.dataset.openExp);
+    };
+  });
+
+  document.getElementById('btn-refresh-expedition')?.addEventListener('click', () => {
+    sfx.click();
+    renderQuests();
+  });
+
+  document.getElementById('btn-claim-expedition')?.addEventListener('click', () => {
+    const res = claimGuildExpedition(state);
+    if (!res.ok) {
+      showToast(res.reason, 'error');
+      return;
+    }
+    sfx.victory();
+    updateHUD();
+    renderQuests();
+    const c = res.char;
+    openModal(`
+      <div class="modal-box" style="text-align:center;">
+        <div>${ICONS.trophy}</div>
+        <h3 style="color:#fde047;margin:4px 0 8px;">Expedição Concluída!</h3>
+        <div class="col-card rarity-${c.rarity}" style="width:96px;height:96px;margin:0 auto 8px;border-radius:14px;">
+          <div class="img-clip"><img class="face-focus" src="${resolveAsset(c.img)}" alt="${c.name}" style="${faceStyle(c, 1.32)}" /></div>
+        </div>
+        <div style="font-size:15px;font-weight:900;color:#fff;">${c.name} ${res.isNew ? '<span style="color:#4ade80;font-size:11px;">(NOVA!)</span>' : '<span style="color:#94a3b8;font-size:11px;">(+1 cópia)</span>'}</div>
+        <div style="font-size:11px;color:${RARITIES[c.rarity]?.color || '#fde047'};margin-bottom:10px;">${starsStr(c.rarity)}</div>
+        <div style="background:#0f172a;border-radius:10px;padding:9px;margin-bottom:12px;font-size:12px;font-weight:800;display:flex;justify-content:center;gap:14px;">
+          <span style="color:#4ade80;">${ICONS.gold} +${fmt(res.goldEarned)}G</span>
+          <span style="color:#38bdf8;">${ICONS.gem} +${fmt(res.gemsEarned)}</span>
+        </div>
+        <button class="btn btn-gold" id="btn-exp-ok" style="width:100%;">Continuar</button>
+      </div>
+    `);
+    document.getElementById('btn-exp-ok').onclick = () => { closeModal(); renderQuests(); };
   });
 
   screenEl.querySelectorAll('[data-ach-id]').forEach(btn => {
@@ -4359,6 +4562,146 @@ function renderQuests() {
       showToast(`Etapa ${res.completedTier} concluída: +${fmt(res.gems)} Diamantes e +${fmt(res.gold)}G!`);
     };
   });
+}
+
+function openBuildingGuardianModal(buildingId) {
+  const b = BUILDINGS.find(x => x.id === buildingId);
+  if (!b) return;
+  const currentId = state.buildingHeroes?.[buildingId] || null;
+  const prefEl = ELEMENTS[b.preferredElement];
+
+  const ownedList = Object.keys(state.owned || {})
+    .filter(id => CHAR_MAP[id])
+    .map(id => {
+      const info = getHeroGuardianPowerForBuilding(state, id, b);
+      const usedWhere = BUILDINGS.find(ob => ob.id !== buildingId && state.buildingHeroes?.[ob.id] === id);
+      return { id, c: CHAR_MAP[id], entry: state.owned[id], info, usedWhere };
+    })
+    .sort((a, x) => x.info.totalPct - a.info.totalPct || x.c.rarity - a.c.rarity);
+
+  const listHtml = ownedList.map(item => {
+    const isCur = item.id === currentId;
+    return `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 8px;border-radius:10px;background:${isCur ? 'rgba(250,204,21,0.16)' : '#0f172a'};border:1px solid ${isCur ? '#facc15' : item.info.elementMatch ? '#4ade8055' : '#1e293b'};margin-bottom:6px;">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <img src="${resolveAsset(item.c.img)}" alt="${item.c.name}" style="width:36px;height:36px;border-radius:8px;object-fit:cover;object-position:${item.c.facePos || '50% 22%'};border:1.5px solid ${RARITIES[item.c.rarity]?.color || '#64748b'};" />
+          <div style="min-width:0;text-align:left;">
+            <div style="font-size:12px;font-weight:900;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${elIcon(item.c.element)} ${item.c.name} <span style="color:${RARITIES[item.c.rarity]?.color};font-size:10px;">${item.c.rarity}★</span></div>
+            <div style="font-size:10px;color:#4ade80;font-weight:800;">
+              +${item.info.totalPct}% produção ${item.info.elementMatch ? '<span style="color:#fde047;">• Sinergia +25%</span>' : ''}
+              ${item.usedWhere ? `<span style="color:#94a3b8;"> (em ${item.usedWhere.name})</span>` : ''}
+            </div>
+          </div>
+        </div>
+        <button class="btn ${isCur ? 'btn-danger' : 'btn-gold'} btn-sm" data-pick-guardian="${isCur ? '' : item.id}" style="white-space:nowrap;font-size:10px;">
+          ${isCur ? 'Remover' : 'Alocar'}
+        </button>
+      </div>
+    `;
+  }).join('');
+
+  openModal(`
+    <div class="modal-box" style="max-height:84vh;overflow-y:auto;">
+      <button class="modal-close" id="close-guardian">✕</button>
+      <h3 style="color:#fde047;margin-bottom:4px;">Guardião: ${b.name}</h3>
+      <p style="font-size:11px;color:#cbd5e1;margin-bottom:10px;">
+        Heróis de <strong style="color:${prefEl.color};">${prefEl.name}</strong> ganham <strong>+25% de Sinergia Elemental</strong>. O herói continua livre para o time de batalha!
+      </p>
+      <div>${listHtml}</div>
+    </div>
+  `);
+  document.getElementById('close-guardian').onclick = closeModal;
+  modalRoot.querySelectorAll('[data-pick-guardian]').forEach(btn => {
+    btn.onclick = () => {
+      const cid = btn.dataset.pickGuardian || null;
+      const res = assignBuildingGuardian(state, buildingId, cid);
+      if (!res.ok) { showToast(res.reason, 'error'); return; }
+      sfx.click();
+      closeModal();
+      updateHUD();
+      renderQuests();
+      showToast(cid ? `${CHAR_MAP[cid].name} alocado em ${b.name}!` : `Guardião removido de ${b.name}.`);
+    };
+  });
+}
+
+function openExpeditionLaunchModal(expId) {
+  const cfg = GUILD_EXPEDITIONS.find(e => e.id === expId);
+  if (!cfg) return;
+  const ownedSorted = Object.keys(state.owned || {})
+    .filter(id => CHAR_MAP[id])
+    .sort((a, b) => getCharStats(b, state.owned[b]).power - getCharStats(a, state.owned[a]).power);
+
+  let selected = ownedSorted.slice(0, cfg.heroSlots);
+
+  const renderPicker = () => {
+    const avgR = selected.length ? selected.reduce((s, id) => s + (CHAR_MAP[id]?.rarity || 1), 0) / selected.length : 1;
+    const totP = selected.reduce((s, id) => s + getCharStats(id, state.owned[id]).power, 0);
+    const mult = selected.length >= cfg.heroSlots
+      ? Math.min(2.0, 1 + (avgR - 1) * 0.12 + Math.min(0.40, Math.log10(Math.max(10, totP)) * 0.08))
+      : 1;
+    const estGold = Math.round(cfg.baseGold * mult);
+    const estGems = Math.round(cfg.baseGems * mult);
+
+    const gridHtml = ownedSorted.map(id => {
+      const c = CHAR_MAP[id];
+      const isSel = selected.includes(id);
+      return `
+        <div data-exp-hero="${id}" style="cursor:pointer;padding:4px;border-radius:10px;background:${isSel ? 'rgba(168,85,247,0.28)' : '#0f172a'};border:1.5px solid ${isSel ? '#facc15' : '#1e293b'};text-align:center;">
+          <img src="${resolveAsset(c.img)}" alt="${c.name}" style="width:48px;height:48px;border-radius:8px;object-fit:cover;object-position:${c.facePos || '50% 22%'};display:block;margin:0 auto 3px;" />
+          <div style="font-size:10px;font-weight:900;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${c.name}</div>
+          <div style="font-size:9px;color:${RARITIES[c.rarity]?.color};">${c.rarity}★</div>
+        </div>
+      `;
+    }).join('');
+
+    openModal(`
+      <div class="modal-box" style="max-height:86vh;overflow-y:auto;">
+        <button class="modal-close" id="close-exp-pick">✕</button>
+        <h3 style="color:${cfg.color};margin-bottom:3px;">${cfg.name} (${Math.round(cfg.durationMinutes / 60)}h)</h3>
+        <p style="font-size:11px;color:#cbd5e1;margin-bottom:8px;">
+          Selecione <strong>${cfg.heroSlots} heróis</strong> (eles continuam livres para batalhar). Quanto mais fortes, maior o bônus!
+        </p>
+        <div style="background:#0f172a;border:1px solid #334155;border-radius:10px;padding:8px 10px;margin-bottom:10px;font-size:11px;display:flex;justify-content:space-between;align-items:center;">
+          <span>Recompensa estimada:</span>
+          <strong style="color:#fde047;">+${fmt(estGold)}G • +${fmt(estGems)} 💎 • ${cfg.cardHint}</strong>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:12px;">
+          ${gridHtml}
+        </div>
+        <button class="btn btn-gold" id="btn-confirm-exp" style="width:100%;" ${selected.length < cfg.heroSlots ? 'disabled' : ''}>
+          Iniciar Expedição (${selected.length}/${cfg.heroSlots} heróis)
+        </button>
+      </div>
+    `);
+
+    document.getElementById('close-exp-pick').onclick = closeModal;
+    modalRoot.querySelectorAll('[data-exp-hero]').forEach(card => {
+      card.onclick = () => {
+        const id = card.dataset.expHero;
+        if (selected.includes(id)) {
+          selected = selected.filter(x => x !== id);
+        } else if (selected.length < cfg.heroSlots) {
+          selected.push(id);
+        } else {
+          selected = [...selected.slice(1), id];
+        }
+        sfx.click();
+        renderPicker();
+      };
+    });
+    document.getElementById('btn-confirm-exp').onclick = () => {
+      const res = startGuildExpedition(state, cfg.id, selected);
+      if (!res.ok) { showToast(res.reason, 'error'); return; }
+      sfx.victory();
+      closeModal();
+      updateHUD();
+      renderQuests();
+      showToast(`Expedição "${cfg.name}" iniciada!`);
+    };
+  };
+
+  renderPicker();
 }
 
 // ==========================================

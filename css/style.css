@@ -2802,3 +2802,127 @@ h1, h2, h3, .featured-name, .art-lightbox-caption h3, .gacha-hero-banner h3 {
   80%  { opacity: 1; transform: translate(-50%, -54%) scale(1.0); }
   100% { opacity: 0; transform: translate(-50%, -68%) scale(0.9); }
 }
+
+/* ==========================================
+   CITADEL / BUILDINGS CLEAN UI
+   ========================================== */
+.citadel-summary {
+  background: linear-gradient(145deg, rgba(30, 41, 59, 0.92), rgba(11, 18, 32, 0.97));
+  border: 1.5px solid rgba(250, 204, 21, 0.35);
+  border-radius: 14px;
+  padding: 10px;
+  margin-bottom: 10px;
+}
+
+.citadel-summary-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 7px;
+  font-size: 11px;
+  font-weight: 900;
+  color: #fde047;
+}
+
+.citadel-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+.citadel-stat-chip {
+  background: rgba(2, 6, 23, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 9px;
+  padding: 6px 5px;
+  text-align: center;
+}
+
+.citadel-stat-chip span {
+  display: block;
+  font-size: 9px;
+  color: #94a3b8;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+
+.citadel-stat-chip strong {
+  display: block;
+  font-size: 11px;
+  font-weight: 900;
+  margin-top: 1px;
+}
+
+.citadel-exp-box {
+  background: linear-gradient(145deg, rgba(46, 16, 101, 0.32), rgba(11, 18, 32, 0.96));
+  border: 1px solid rgba(192, 132, 252, 0.35);
+  border-radius: 14px;
+  padding: 10px;
+  margin-bottom: 10px;
+}
+
+.citadel-exp-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.citadel-exp-tile {
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid var(--exp-color, #475569);
+  border-radius: 11px;
+  padding: 8px 6px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.citadel-build-card {
+  background: linear-gradient(145deg, rgba(15, 23, 42, 0.95), rgba(11, 18, 32, 0.98));
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-left: 3px solid var(--b-color, #fde047);
+  border-radius: 13px;
+  padding: 10px;
+  margin-bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.citadel-build-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.citadel-build-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  font-weight: 900;
+  color: #fff;
+}
+
+.citadel-lv-pill {
+  font-size: 10px;
+  font-weight: 900;
+  color: #fde047;
+  background: rgba(250, 204, 21, 0.14);
+  border: 1px solid rgba(250, 204, 21, 0.35);
+  padding: 1px 6px;
+  border-radius: 99px;
+}
+
+.citadel-guardian-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}

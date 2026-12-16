@@ -2,8 +2,8 @@
 // ANIME WARLORDS — State, Gacha & Mechanics
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, ACHIEVEMENTS, GACHA_COSTS, STELLAR_BANNER_6STAR_IDS, CAMPAIGN_DIFFICULTIES, DIFFICULTY_MAP } from './data.js?v=100';
-import { generateSessionToken, generateTransferCode, scheduleCloudSave, updateCloudTeamMeta } from './cloud.js?v=100';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, GUILD_EXPEDITIONS, ACHIEVEMENTS, GACHA_COSTS, STELLAR_BANNER_6STAR_IDS, CAMPAIGN_DIFFICULTIES, DIFFICULTY_MAP } from './data.js?v=102';
+import { generateSessionToken, generateTransferCode, scheduleCloudSave, updateCloudTeamMeta } from './cloud.js?v=102';
 
 const SAVE_KEY = 'anime_warlords_save_v1';
 const ENERGY_REGEN_SECONDS = 25; // Fast & fun regen (1 energy every 25s)
@@ -44,7 +44,9 @@ export function createInitialState() {
     dailyBonusClaimedDate: null,
     energyRefillsToday: 0,
     energyRefillDate: null,
-    buildings: { gold_mine: 0, tavern: 0, crystal_shrine: 0 },
+    buildings: { gold_mine: 0, tavern: 0, crystal_shrine: 0, legend_forge: 0, arcane_academy: 0 },
+    buildingHeroes: { gold_mine: null, tavern: null, crystal_shrine: null, legend_forge: null, arcane_academy: null },
+    expeditions: { active: null, completedCount: 0 },
     lastBuildingCollect: Date.now(),
     bankedBuildingGold: 0,
     bankedBuildingGems: 0,
@@ -87,7 +89,35 @@ export function sanitizeLoadedState(parsed) {
   merged.team = (merged.team || []).filter(id => cleanOwned[id]).slice(0, 4);
   if (merged.team.length === 0) merged.team = [Object.keys(cleanOwned)[0]];
   if (!cleanOwned[merged.featuredId]) merged.featuredId = merged.team[0];
-  merged.buildings = { gold_mine: 0, tavern: 0, crystal_shrine: 0, ...(merged.buildings || {}) };
+  merged.buildings = {
+    gold_mine: 0,
+    tavern: 0,
+    crystal_shrine: 0,
+    legend_forge: 0,
+    arcane_academy: 0,
+    ...(merged.buildings || {}),
+  };
+  const rawGuardians = merged.buildingHeroes || {};
+  const cleanGuardians = {};
+  const usedGuardianIds = new Set();
+  for (const b of BUILDINGS) {
+    const cid = rawGuardians[b.id];
+    if (cid && cleanOwned[cid] && !usedGuardianIds.has(cid)) {
+      cleanGuardians[b.id] = cid;
+      usedGuardianIds.add(cid);
+    } else {
+      cleanGuardians[b.id] = null;
+    }
+  }
+  merged.buildingHeroes = cleanGuardians;
+  if (!merged.expeditions || typeof merged.expeditions !== 'object') {
+    merged.expeditions = { active: null, completedCount: 0 };
+  } else {
+    merged.expeditions.completedCount = Math.max(0, Number(merged.expeditions.completedCount) || 0);
+    if (merged.expeditions.active && !merged.expeditions.active.expId) {
+      merged.expeditions.active = null;
+    }
+  }
   if (!merged.lastBuildingCollect) merged.lastBuildingCollect = Date.now();
   if (typeof merged.bankedBuildingGold !== 'number') merged.bankedBuildingGold = 0;
   if (typeof merged.bankedBuildingGems !== 'number') merged.bankedBuildingGems = 0;
@@ -100,7 +130,8 @@ export function sanitizeLoadedState(parsed) {
     merged.underworldBoss.kills = Math.max(0, Number(merged.underworldBoss.kills) || 0);
   }
   if (typeof merged.prestigeResets !== 'number' || merged.prestigeResets < 0) merged.prestigeResets = 0;
-  merged.maxEnergy = Math.min(MAX_ENERGY_CAP, Math.max(30, 30 + ((merged.level || 1) - 1) * 3));
+  const bonusMaxEn = getCitadelBonuses(merged).bonusMaxEnergy;
+  merged.maxEnergy = Math.min(MAX_ENERGY_CAP + bonusMaxEn, Math.max(30, 30 + ((merged.level || 1) - 1) * 3) + bonusMaxEn);
   // Auto-unlock next stage/chapter if player already cleared previous cap (e.g. 1-10 -> 2-1)
   const maxCleared = (merged.clearedStages || []).reduce((m, id) => Math.max(m, Number(id) || 0), 0);
   if (maxCleared >= (merged.maxUnlockedStage || 1) && maxCleared < STAGES.length) {
@@ -200,10 +231,11 @@ export function xpForNextLevel(level) {
 export function grantXp(state, amount) {
   state.xp += amount;
   let leveledUp = false;
+  const bonusMaxEn = getCitadelBonuses(state).bonusMaxEnergy;
   while (state.xp >= xpForNextLevel(state.level)) {
     state.xp -= xpForNextLevel(state.level);
     state.level += 1;
-    state.maxEnergy = Math.min(MAX_ENERGY_CAP, 30 + (state.level - 1) * 3);
+    state.maxEnergy = Math.min(MAX_ENERGY_CAP + bonusMaxEn, 30 + (state.level - 1) * 3 + bonusMaxEn);
     // Grant fixed +20 energy bonus instead of full infinite refill!
     state.energy = Math.min(state.maxEnergy, (state.energy || 0) + LEVELUP_ENERGY_BONUS);
     state.gems += 50; // Level up bonus!
@@ -214,20 +246,21 @@ export function grantXp(state, amount) {
 
 export function tickEnergy(state) {
   const now = Date.now();
+  const regenSec = getCitadelBonuses(state).energyRegenSeconds || ENERGY_REGEN_SECONDS;
   if (state.energy >= state.maxEnergy) {
     state.lastEnergyTick = now;
     return { changed: false, secondsToNext: 0 };
   }
   const elapsedSec = Math.floor((now - state.lastEnergyTick) / 1000);
-  if (elapsedSec >= ENERGY_REGEN_SECONDS) {
-    const gained = Math.floor(elapsedSec / ENERGY_REGEN_SECONDS);
+  if (elapsedSec >= regenSec) {
+    const gained = Math.floor(elapsedSec / regenSec);
     state.energy = Math.min(state.maxEnergy, state.energy + gained);
     state.lastEnergyTick = state.energy >= state.maxEnergy
       ? now
-      : state.lastEnergyTick + gained * ENERGY_REGEN_SECONDS * 1000;
-    return { changed: true, secondsToNext: ENERGY_REGEN_SECONDS - Math.floor((now - state.lastEnergyTick) / 1000) };
+      : state.lastEnergyTick + gained * regenSec * 1000;
+    return { changed: true, secondsToNext: regenSec - Math.floor((now - state.lastEnergyTick) / 1000) };
   }
-  return { changed: false, secondsToNext: Math.max(0, ENERGY_REGEN_SECONDS - elapsedSec) };
+  return { changed: false, secondsToNext: Math.max(0, regenSec - elapsedSec) };
 }
 
 // Rarity-scaled growth per level:
@@ -305,32 +338,34 @@ export function getPvpTeamPower(members, prestigeResets = 0) {
   return Math.round(sum * pMult);
 }
 
-export function getLevelUpCost(level, rarity) {
-  return Math.floor((120 + rarity * 65) * Math.pow(level, 1.32));
+export function getLevelUpCost(level, rarity, discountPct = 0) {
+  const raw = Math.floor((120 + rarity * 65) * Math.pow(level, 1.32));
+  const mult = Math.max(0.60, 1 - (Number(discountPct) || 0) / 100);
+  return Math.max(10, Math.floor(raw * mult));
 }
 
-export function getMultiLevelUpCost(currentLevel, rarity, count = 1) {
+export function getMultiLevelUpCost(currentLevel, rarity, count = 1, discountPct = 0) {
   const n = Math.max(1, Math.min(500, Math.floor(Number(count) || 1)));
   let total = 0;
   for (let i = 0; i < n; i++) {
-    total += getLevelUpCost(currentLevel + i, rarity);
+    total += getLevelUpCost(currentLevel + i, rarity, discountPct);
   }
   return total;
 }
 
-export function getMaxAffordableLevels(currentLevel, rarity, gold, maxCap = 500) {
+export function getMaxAffordableLevels(currentLevel, rarity, gold, maxCap = 500, discountPct = 0) {
   let levels = 0;
   let totalCost = 0;
   let budget = Math.max(0, Math.floor(Number(gold) || 0));
   while (levels < maxCap) {
-    const nextCost = getLevelUpCost(currentLevel + levels, rarity);
+    const nextCost = getLevelUpCost(currentLevel + levels, rarity, discountPct);
     if (totalCost + nextCost > budget) break;
     totalCost += nextCost;
     levels += 1;
   }
   return {
     levels,
-    totalCost: levels > 0 ? totalCost : getLevelUpCost(currentLevel, rarity),
+    totalCost: levels > 0 ? totalCost : getLevelUpCost(currentLevel, rarity, discountPct),
   };
 }
 
@@ -430,7 +465,8 @@ export function levelUpChar(state, charId, count = 1) {
   const base = CHAR_MAP[charId];
   if (!entry || !base) return { ok: false, reason: 'Personagem não encontrada.' };
   const n = Math.max(1, Math.min(500, Math.floor(Number(count) || 1)));
-  const cost = getMultiLevelUpCost(entry.level, base.rarity, n);
+  const discountPct = getCitadelBonuses(state).levelCostDiscountPct;
+  const cost = getMultiLevelUpCost(entry.level, base.rarity, n, discountPct);
   if (state.gold < cost) return { ok: false, reason: `Precisa de ${cost.toLocaleString('pt-BR')} Ouro!` };
   state.gold -= cost;
   entry.level += n;
@@ -702,10 +738,12 @@ export function completeStageVictory(state, stageId, diffId = 'normal') {
   if (!baseStage) return null;
   const activeDiff = DIFFICULTY_MAP[diffId] ? diffId : 'normal';
   const stage = getScaledStage(baseStage, state, activeDiff);
+  const citadel = getCitadelBonuses(state);
   const clearedArr = getDiffClearedStages(state, activeDiff);
   const isFirstClear = !clearedArr.includes(stageId);
-  const goldEarned = stage.rewardGold;
+  const goldEarned = Math.round(stage.rewardGold * (1 + citadel.battleGoldBonusPct / 100));
   const gemsEarned = stage.rewardGems + (isFirstClear ? stage.firstClearGems : 0);
+  const xpEarned = Math.round(stage.rewardXp * (1 + citadel.battleXpBonusPct / 100));
   state.gold += goldEarned;
   state.gems += gemsEarned;
   state.totalVictories = (state.totalVictories || 0) + 1;
@@ -732,9 +770,9 @@ export function completeStageVictory(state, stageId, diffId = 'normal') {
       unlockedDifficulty = d;
     }
   }
-  const leveledUp = grantXp(state, stage.rewardXp);
+  const leveledUp = grantXp(state, xpEarned);
   saveState(state);
-  return { goldEarned, gemsEarned, xpEarned: stage.rewardXp, isFirstClear, leveledUp, unlockedDifficulty };
+  return { goldEarned, gemsEarned, xpEarned, isFirstClear, leveledUp, unlockedDifficulty };
 }
 
 export function quickFarmStage(state, stageId, times = 5, diffId = 'normal') {
@@ -746,14 +784,15 @@ export function quickFarmStage(state, stageId, times = 5, diffId = 'normal') {
     return { ok: false, reason: 'Vença esta fase pelo menos 1 vez nesta dificuldade antes de usar Farm Rápido.' };
   }
   const stage = getScaledStage(baseStage, state, activeDiff);
+  const citadel = getCitadelBonuses(state);
   const totalEnergy = stage.energyCost * n;
   if (state.energy < totalEnergy) {
     return { ok: false, needEnergy: totalEnergy, reason: `Energia insuficiente! Precisa de ${totalEnergy} de Energia.` };
   }
   state.energy -= totalEnergy;
-  const goldEarned = stage.rewardGold * n;
+  const goldEarned = Math.round(stage.rewardGold * n * (1 + citadel.battleGoldBonusPct / 100));
   const gemsEarned = stage.rewardGems * n;
-  const xpEarned = stage.rewardXp * n;
+  const xpEarned = Math.round(stage.rewardXp * n * (1 + citadel.battleXpBonusPct / 100));
   state.gold += goldEarned;
   state.gems += gemsEarned;
   state.totalVictories = (state.totalVictories || 0) + n;
@@ -763,38 +802,123 @@ export function quickFarmStage(state, stageId, times = 5, diffId = 'normal') {
 }
 
 // ==========================================
-// BUILDINGS (Passive Offline Income — Max 12h)
+// BUILDINGS, GUARDIANS & GUILD EXPEDITIONS (Citadel)
 // ==========================================
-const MAX_OFFLINE_HOURS = 12;
+const BASE_OFFLINE_HOURS = 12;
+
+export function getHeroGuardianPowerForBuilding(state, charId, buildingOrId) {
+  const b = typeof buildingOrId === 'string' ? BUILDINGS.find(x => x.id === buildingOrId) : buildingOrId;
+  const c = CHAR_MAP[charId];
+  const entry = state.owned?.[charId];
+  if (!b || !c || !entry) return { prodBonus: 0, effectBonus: 0, elementMatch: false, totalPct: 0 };
+  const rarityBonus = (c.rarity || 1) * 0.08; // 8% to 48%
+  const awakeBonus = Math.min(0.30, (entry.awake || 0) * 0.02); // up to +30%
+  const elementMatch = Boolean(b.preferredElement && c.element === b.preferredElement);
+  const elBonus = elementMatch ? 0.25 : 0; // +25% Elemental Synergy!
+  const prodBonus = rarityBonus + awakeBonus + elBonus; // up to +103%
+  const effectBonus = prodBonus * 0.35; // amplifies passive account bonus up to +36%
+  return { prodBonus, effectBonus, elementMatch, totalPct: Math.round(prodBonus * 100) };
+}
+
+export function getBuildingGuardianBonus(state, buildingOrId) {
+  const b = typeof buildingOrId === 'string' ? BUILDINGS.find(x => x.id === buildingOrId) : buildingOrId;
+  if (!b) return { charId: null, prodBonus: 0, effectBonus: 0, elementMatch: false, totalPct: 0 };
+  const charId = state.buildingHeroes?.[b.id] || null;
+  if (!charId || !state.owned?.[charId]) {
+    return { charId: null, prodBonus: 0, effectBonus: 0, elementMatch: false, totalPct: 0 };
+  }
+  return { charId, ...getHeroGuardianPowerForBuilding(state, charId, b) };
+}
+
+export function getCitadelBonuses(state) {
+  const bMap = state?.buildings || {};
+  const gmLv = Math.max(0, Number(bMap.gold_mine) || 0);
+  const tvLv = Math.max(0, Number(bMap.tavern) || 0);
+  const csLv = Math.max(0, Number(bMap.crystal_shrine) || 0);
+  const lfLv = Math.max(0, Number(bMap.legend_forge) || 0);
+  const aaLv = Math.max(0, Number(bMap.arcane_academy) || 0);
+
+  const gmEff = 1 + getBuildingGuardianBonus(state, 'gold_mine').effectBonus;
+  const tvEff = 1 + getBuildingGuardianBonus(state, 'tavern').effectBonus;
+  const csEff = 1 + getBuildingGuardianBonus(state, 'crystal_shrine').effectBonus;
+  const lfEff = 1 + getBuildingGuardianBonus(state, 'legend_forge').effectBonus;
+  const aaEff = 1 + getBuildingGuardianBonus(state, 'arcane_academy').effectBonus;
+
+  const levelCostDiscountPct = Math.min(25, Math.round(gmLv * 0.5 * gmEff * 10) / 10);
+  const bonusMaxEnergy = Math.round(tvLv * 2 * tvEff);
+  const energyRegenSeconds = Math.max(15, Math.round(ENERGY_REGEN_SECONDS - Math.min(10, tvLv * 0.3 * tvEff)));
+  const battleGoldBonusPct = Math.round(csLv * 1.5 * csEff * 10) / 10;
+  const battleXpBonusPct = Math.round(csLv * 1.0 * csEff * 10) / 10;
+  const pveAtkBonusPct = Math.round(lfLv * 1.5 * lfEff * 10) / 10;
+  const pveDefBonusPct = Math.round(lfLv * 1.5 * lfEff * 10) / 10;
+  const pveHpBonusPct = Math.round(aaLv * 2.0 * aaEff * 10) / 10;
+  const maxOfflineHours = Math.min(24, Math.round((BASE_OFFLINE_HOURS + aaLv * 0.4) * 10) / 10);
+
+  return {
+    levelCostDiscountPct,
+    bonusMaxEnergy,
+    energyRegenSeconds,
+    battleGoldBonusPct,
+    battleXpBonusPct,
+    pveAtkBonusPct,
+    pveDefBonusPct,
+    pveHpBonusPct,
+    maxOfflineHours,
+  };
+}
 
 export function getBuildingUpgradeCost(building, currentLevel) {
   return Math.floor(building.baseCost * Math.pow(building.costScale, currentLevel));
+}
+
+export function getBuildingMultiUpgradeCost(building, currentLevel, count = 1) {
+  const maxAdd = Math.max(0, building.maxLevel - currentLevel);
+  const n = Math.min(maxAdd, Math.max(1, Math.floor(Number(count) || 1)));
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    total += getBuildingUpgradeCost(building, currentLevel + i);
+  }
+  return { count: n, cost: total };
+}
+
+export function getBuildingSingleRate(state, building) {
+  const lv = state.buildings?.[building.id] || 0;
+  if (lv <= 0) return { goldPerHour: 0, gemsPerHour: 0 };
+  const gBonus = 1 + getBuildingGuardianBonus(state, building).prodBonus;
+  // Gold scales quadratically-smooth so buildings stay meaningful at Lv.15-30
+  const goldScale = lv * (1 + lv * 0.14);
+  const gemScale = lv * (1 + lv * 0.03);
+  return {
+    goldPerHour: Math.round(building.goldPerHour * goldScale * gBonus),
+    gemsPerHour: Math.round(building.gemsPerHour * gemScale * gBonus * 10) / 10,
+  };
 }
 
 export function getBuildingRates(state) {
   let goldPerHour = 0;
   let gemsPerHour = 0;
   for (const b of BUILDINGS) {
-    const lv = state.buildings?.[b.id] || 0;
-    goldPerHour += b.goldPerHour * lv;
-    gemsPerHour += b.gemsPerHour * lv;
+    const r = getBuildingSingleRate(state, b);
+    goldPerHour += r.goldPerHour;
+    gemsPerHour += r.gemsPerHour;
   }
-  return { goldPerHour, gemsPerHour };
+  return { goldPerHour: Math.round(goldPerHour), gemsPerHour: Math.round(gemsPerHour * 10) / 10 };
 }
 
 export function getPendingBuildingIncome(state) {
   const { goldPerHour, gemsPerHour } = getBuildingRates(state);
+  const maxHours = getCitadelBonuses(state).maxOfflineHours || BASE_OFFLINE_HOURS;
   const elapsedHours = Math.min(
-    MAX_OFFLINE_HOURS,
+    maxHours,
     Math.max(0, (Date.now() - (state.lastBuildingCollect || Date.now())) / 3600000)
   );
-  const maxGold = goldPerHour * MAX_OFFLINE_HOURS;
-  const maxGems = gemsPerHour * MAX_OFFLINE_HOURS;
+  const maxGold = goldPerHour * maxHours;
+  const maxGems = gemsPerHour * maxHours;
   const rawGold = (state.bankedBuildingGold || 0) + goldPerHour * elapsedHours;
   const rawGems = (state.bankedBuildingGems || 0) + gemsPerHour * elapsedHours;
   const gold = Math.floor(maxGold > 0 ? Math.min(rawGold, maxGold) : rawGold);
   const gems = Math.floor(maxGems > 0 ? Math.min(rawGems, maxGems) : rawGems);
-  return { gold, gems, rawGold, rawGems, elapsedHours, goldPerHour, gemsPerHour, maxHours: MAX_OFFLINE_HOURS };
+  return { gold, gems, rawGold, rawGems, elapsedHours, goldPerHour, gemsPerHour, maxHours };
 }
 
 export function collectBuildingIncome(state) {
@@ -812,7 +936,7 @@ export function collectBuildingIncome(state) {
   return { ok: true, gold: pending.gold, gems: pending.gems };
 }
 
-export function upgradeBuilding(state, buildingId) {
+export function upgradeBuilding(state, buildingId, count = 1) {
   if ((state.level || 1) < BUILDINGS_UNLOCK_LEVEL && (state.prestigeResets || 0) === 0) {
     return { ok: false, reason: `Prédios desbloqueiam no Nível ${BUILDINGS_UNLOCK_LEVEL}!` };
   }
@@ -820,19 +944,138 @@ export function upgradeBuilding(state, buildingId) {
   if (!b) return { ok: false, reason: 'Prédio inválido.' };
   const lv = state.buildings?.[b.id] || 0;
   if (lv >= b.maxLevel) return { ok: false, reason: 'Prédio já está no nível máximo!' };
-  const cost = getBuildingUpgradeCost(b, lv);
+  const { count: actualCount, cost } = getBuildingMultiUpgradeCost(b, lv, count);
+  if (actualCount <= 0) return { ok: false, reason: 'Prédio já está no nível máximo!' };
   if (state.gold < cost) {
     return { ok: false, reason: `Ouro insuficiente! Precisa de ${cost.toLocaleString('pt-BR')}G.` };
   }
-  // Bank exact accumulated passive income (including fractions) BEFORE changing rates — never zeroes pending loot!
+  // Bank exact accumulated passive income BEFORE changing rates
   const pending = getPendingBuildingIncome(state);
   state.bankedBuildingGold = pending.rawGold;
   state.bankedBuildingGems = pending.rawGems;
   state.lastBuildingCollect = Date.now();
   state.gold -= cost;
-  state.buildings[b.id] = lv + 1;
+  state.buildings[b.id] = lv + actualCount;
+  // Refresh maxEnergy immediately if Tavern upgraded
+  const bonusMaxEn = getCitadelBonuses(state).bonusMaxEnergy;
+  state.maxEnergy = Math.min(MAX_ENERGY_CAP + bonusMaxEn, Math.max(30, 30 + ((state.level || 1) - 1) * 3) + bonusMaxEn);
   saveState(state);
-  return { ok: true, newLevel: lv + 1 };
+  return { ok: true, newLevel: lv + actualCount, gained: actualCount, spent: cost };
+}
+
+export function assignBuildingGuardian(state, buildingId, charId) {
+  const b = BUILDINGS.find(item => item.id === buildingId);
+  if (!b) return { ok: false, reason: 'Prédio inválido.' };
+  if (charId && !state.owned?.[charId]) return { ok: false, reason: 'Personagem não encontrado.' };
+
+  // Bank passive income before changing guardian multiplier
+  const pending = getPendingBuildingIncome(state);
+  state.bankedBuildingGold = pending.rawGold;
+  state.bankedBuildingGems = pending.rawGems;
+  state.lastBuildingCollect = Date.now();
+
+  if (!state.buildingHeroes) state.buildingHeroes = {};
+  if (charId) {
+    // Move hero if already guarding another building
+    for (const key of Object.keys(state.buildingHeroes)) {
+      if (state.buildingHeroes[key] === charId) state.buildingHeroes[key] = null;
+    }
+    state.buildingHeroes[buildingId] = charId;
+  } else {
+    state.buildingHeroes[buildingId] = null;
+  }
+  const bonusMaxEn = getCitadelBonuses(state).bonusMaxEnergy;
+  state.maxEnergy = Math.min(MAX_ENERGY_CAP + bonusMaxEn, Math.max(30, 30 + ((state.level || 1) - 1) * 3) + bonusMaxEn);
+  saveState(state);
+  return { ok: true, buildingId, charId: charId || null };
+}
+
+// Guild Expeditions (1h, 4h, 8h timed missions with guaranteed card drops)
+export function getActiveExpeditionStatus(state) {
+  const active = state.expeditions?.active || null;
+  if (!active) return null;
+  const cfg = GUILD_EXPEDITIONS.find(e => e.id === active.expId);
+  if (!cfg) return null;
+  const now = Date.now();
+  const totalMs = Math.max(1000, (active.endsAt || now) - (active.startedAt || now));
+  const remainingMs = Math.max(0, (active.endsAt || now) - now);
+  const progressPct = Math.min(100, Math.round(((totalMs - remainingMs) / totalMs) * 100));
+  return {
+    ...active,
+    cfg,
+    remainingMs,
+    progressPct,
+    done: remainingMs <= 0,
+  };
+}
+
+export function startGuildExpedition(state, expId, heroIds) {
+  if ((state.level || 1) < BUILDINGS_UNLOCK_LEVEL && (state.prestigeResets || 0) === 0) {
+    return { ok: false, reason: `Expedições desbloqueiam no Nível ${BUILDINGS_UNLOCK_LEVEL}!` };
+  }
+  if (state.expeditions?.active) {
+    return { ok: false, reason: 'Já existe uma expedição em andamento!' };
+  }
+  const cfg = GUILD_EXPEDITIONS.find(e => e.id === expId);
+  if (!cfg) return { ok: false, reason: 'Expedição inválida.' };
+  const uniqueIds = [...new Set((heroIds || []).filter(id => CHAR_MAP[id] && state.owned?.[id]))];
+  if (uniqueIds.length < cfg.heroSlots) {
+    return { ok: false, reason: `Selecione ${cfg.heroSlots} heróis para esta expedição.` };
+  }
+  const picked = uniqueIds.slice(0, cfg.heroSlots);
+  const avgRarity = picked.reduce((s, id) => s + (CHAR_MAP[id]?.rarity || 1), 0) / picked.length;
+  const totalPower = picked.reduce((s, id) => s + getCharStats(id, state.owned[id]).power, 0);
+  // Up to +100% reward bonus based on sent heroes rarity & power
+  const powerMult = Number(Math.min(2.0, 1 + (avgRarity - 1) * 0.12 + Math.min(0.40, Math.log10(Math.max(10, totalPower)) * 0.08)).toFixed(2));
+  const now = Date.now();
+  const endsAt = now + cfg.durationMinutes * 60 * 1000;
+
+  if (!state.expeditions) state.expeditions = { active: null, completedCount: 0 };
+  state.expeditions.active = {
+    expId: cfg.id,
+    heroIds: picked,
+    startedAt: now,
+    endsAt,
+    powerMult,
+  };
+  saveState(state);
+  return { ok: true, active: state.expeditions.active };
+}
+
+export function claimGuildExpedition(state) {
+  const status = getActiveExpeditionStatus(state);
+  if (!status) return { ok: false, reason: 'Nenhuma expedição ativa.' };
+  if (!status.done) return { ok: false, reason: 'A expedição ainda não terminou!' };
+
+  const cfg = status.cfg;
+  const mult = status.powerMult || 1;
+  const goldEarned = Math.round(cfg.baseGold * mult);
+  const gemsEarned = Math.round(cfg.baseGems * mult);
+
+  // Pick card rarity from weighted table
+  const totalW = cfg.cardWeights.reduce((s, x) => s + x.w, 0);
+  let roll = Math.random() * totalW;
+  let pickedRarity = cfg.cardWeights[0].rarity;
+  for (const item of cfg.cardWeights) {
+    roll -= item.w;
+    if (roll <= 0) { pickedRarity = item.rarity; break; }
+  }
+  const pool = CHARACTERS.filter(c => c.rarity === pickedRarity);
+  const char = pool.length > 0 ? pool[Math.floor(Math.random() * pool.length)] : CHARACTERS[0];
+  const isNew = !state.owned[char.id];
+  if (isNew) {
+    state.owned[char.id] = { count: 1, level: 1, awake: 0 };
+    if (state.team.length < 4) state.team.push(char.id);
+  } else {
+    state.owned[char.id].count = (state.owned[char.id].count || 1) + 1;
+  }
+
+  state.gold += goldEarned;
+  state.gems += gemsEarned;
+  state.expeditions.active = null;
+  state.expeditions.completedCount = (state.expeditions.completedCount || 0) + 1;
+  saveState(state);
+  return { ok: true, goldEarned, gemsEarned, char, isNew, expName: cfg.name };
 }
 
 // ==========================================
@@ -954,10 +1197,11 @@ export function performPrestigeReset(state) {
   state.prestigeResets = (state.prestigeResets || 0) + 1;
 
   // Reset campaign, account level & character levels (keeps buildings, Underworld Boss, collection & awakenings!)
+  const bonusMaxEn = getCitadelBonuses(state).bonusMaxEnergy;
   state.level = 1;
   state.xp = 0;
-  state.maxEnergy = 30;
-  state.energy = 30;
+  state.maxEnergy = 30 + bonusMaxEn;
+  state.energy = state.maxEnergy;
   state.lastEnergyTick = Date.now();
   state.gold = 1500;
   state.clearedStages = [];

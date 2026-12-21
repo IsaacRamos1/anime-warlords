@@ -2,14 +2,15 @@
 // ANIME WARLORDS — UI & Screen Controller
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, GUILD_EXPEDITIONS, ACHIEVEMENTS, GACHA_COSTS, STELLAR_BANNER_6STAR_IDS, getStellarBannerByIndex, CAMPAIGN_DIFFICULTIES, DIFFICULTY_MAP, WORLD_BOSS_META } from './data.js?v=102';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, CHAPTERS, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, GUILD_EXPEDITIONS, ACHIEVEMENTS, GACHA_COSTS, STELLAR_BANNER_6STAR_IDS, getStellarBannerByIndex, CAMPAIGN_DIFFICULTIES, DIFFICULTY_MAP, WORLD_BOSS_META } from './data.js?v=103';
 import {
   loadState, saveState, resetSave, sanitizeLoadedState, sanitizePlayerName, buildTeamSnapshot, xpForNextLevel, tickEnergy,
   getCharStats, getPvpCharStats, getPvpPrestigeMult, getPvpTeamPower, getLevelUpCost, getMultiLevelUpCost, getMaxAffordableLevels, getTeamPower, getElementMultiplier,
-  performGacha, levelUpChar, LEVEL_TRANSFER_RATIO, getLevelTransferPreview, transferCharLevel, awakenChar, awakenAllChars, toggleTeamMember,
-  COMBINE_REQUIRED, getCombinableCountByRarity, combineSelectedCards,
+  getGachaCost, performGacha, levelUpChar, LEVEL_TRANSFER_RATIO, getLevelTransferPreview, transferCharLevel, awakenChar, awakenAllChars, toggleTeamMember,
+  COMBINE_REQUIRED, getCombinableAvailForChar, getCombinableCountByRarity, combineSelectedCards, combineAllByRarity, combineAllCascade,
   autoOptimizeTeam, runQuickQuest, claimDailyGift, getDiffClearedStages, getDiffMaxUnlockedStage, isDifficultyUnlocked, completeStageVictory, quickFarmStage,
   ENERGY_REFILL_COSTS, getEnergyRefillInfo, refillEnergyWithGold,
+  getGuardianBuildingForChar, getBuildingDefenseReq, getBuildingDefenseStatus, getNextRaidCountdownMs, checkCitadelRaid, dismissCitadelRaidReport,
   getBuildingUpgradeCost, getBuildingMultiUpgradeCost, getBuildingSingleRate, getBuildingGuardianBonus, getHeroGuardianPowerForBuilding, getCitadelBonuses,
   getPendingBuildingIncome, collectBuildingIncome, upgradeBuilding, assignBuildingGuardian,
   getActiveExpeditionStatus, startGuildExpedition, claimGuildExpedition,
@@ -17,7 +18,7 @@ import {
   getPrestigeDamageMult, getPrestigeResetCost, getScaledStage, performPrestigeReset, getCharCooldown,
   getUnderworldBossState, completeUnderworldVictory,
   getBossWagerConfig, chargeBossWager, grantBossWagerReward, applyEra2PioneerReset, rollLyraD20
-} from './game.js?v=102';
+} from './game.js?v=103';
 import { sfx } from './sfx.js?v=33';
 import { ICONS, elIcon } from './icons.js?v=71';
 import { loadAssetBundle, hydrateGameAssets, resolveAsset } from './assets.js?v=33';
@@ -28,7 +29,7 @@ import {
   arenaTicketAction, reportPvpResult, claimSeasonReward, setPvpOptOut,
   fetchActiveSeason, fetchHallOfFame, claimEra2PioneerKit,
   fetchWorldBossHub, reportWorldBossAttack, claimWorldBossMilestone
-} from './cloud.js?v=102';
+} from './cloud.js?v=103';
 import { initAmbientVfx, setVfxTheme } from './vfx.js?v=96';
 
 let state = loadState();
@@ -671,9 +672,16 @@ function openOptionsModal() {
 // ==========================================
 // 2. GACHA SCREEN
 // ==========================================
+let gachaPackMult = 1; // 1..20 packs (10 pulls per pack = up to 200 pulls)
+
 function renderGacha() {
-  const cost1 = GACHA_COSTS.gem1;
-  const cost10 = GACHA_COSTS.gem10;
+  const mult = Math.max(1, Math.min(20, Math.floor(gachaPackMult) || 1));
+  gachaPackMult = mult;
+  const singleCount = mult;
+  const packCount = mult * 10;
+  const cost1 = getGachaCost(singleCount);
+  const cost10 = getGachaCost(packCount);
+  const discount10 = Math.max(0, packCount * GACHA_COSTS.gem1 - cost10);
   const curIcon = ICONS.gem;
   const curBalance = state.gems;
 
@@ -757,14 +765,30 @@ function renderGacha() {
         </div>
       </div>
 
+      <div class="gacha-mult-bar">
+        <span style="font-size:10px;font-weight:900;color:#cbd5e1;white-space:nowrap;">Pacotes:</span>
+        <div class="gacha-mult-presets">
+          ${[1, 2, 5, 10].map(m => `
+            <button type="button" class="filter-pill ${mult === m ? 'active' : ''}" data-gacha-mult="${m}" style="padding:3px 7px;font-size:10px;">
+              ${m}x
+            </button>
+          `).join('')}
+        </div>
+        <div class="gacha-mult-step">
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-gacha-minus" style="padding:2px 8px;font-size:12px;" ${mult <= 1 ? 'disabled' : ''}>-</button>
+          <span style="font-size:11px;font-weight:900;color:#fde047;min-width:24px;text-align:center;">${mult}x</span>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-gacha-plus" style="padding:2px 8px;font-size:12px;" ${mult >= 20 ? 'disabled' : ''}>+</button>
+        </div>
+      </div>
+
       <div class="pull-actions">
         <button class="btn btn-primary pull-btn" id="btn-pull-1" ${curBalance < cost1 ? 'disabled' : ''}>
-          <span class="pull-title">Invocar 1x</span>
+          <span class="pull-title">Invocar ${singleCount}x</span>
           <span class="pull-cost">${curIcon} ${fmt(cost1)}</span>
         </button>
         <button class="btn btn-purple pull-btn" id="btn-pull-10" ${curBalance < cost10 ? 'disabled' : ''}>
-          <span class="pull-title">Invocar 10x</span>
-          <span class="pull-cost">${curIcon} ${fmt(cost10)} (-100)</span>
+          <span class="pull-title">Invocar ${packCount}x</span>
+          <span class="pull-cost">${curIcon} ${fmt(cost10)}${discount10 > 0 ? ` (-${fmt(discount10)})` : ''}</span>
         </button>
       </div>
 
@@ -781,8 +805,26 @@ function renderGacha() {
     card.onclick = () => openFullArtLightbox(card.dataset.expandChar);
   });
 
-  document.getElementById('btn-pull-1').onclick = () => triggerSummon('gem', 1);
-  document.getElementById('btn-pull-10').onclick = () => triggerSummon('gem', 10);
+  screenEl.querySelectorAll('[data-gacha-mult]').forEach(btn => {
+    btn.onclick = () => {
+      gachaPackMult = Math.max(1, Math.min(20, Number(btn.dataset.gachaMult) || 1));
+      sfx.click();
+      renderGacha();
+    };
+  });
+  document.getElementById('btn-gacha-minus').onclick = () => {
+    gachaPackMult = Math.max(1, gachaPackMult - 1);
+    sfx.click();
+    renderGacha();
+  };
+  document.getElementById('btn-gacha-plus').onclick = () => {
+    gachaPackMult = Math.min(20, gachaPackMult + 1);
+    sfx.click();
+    renderGacha();
+  };
+
+  document.getElementById('btn-pull-1').onclick = () => triggerSummon('gem', singleCount);
+  document.getElementById('btn-pull-10').onclick = () => triggerSummon('gem', packCount);
 
   // Sync active season banner in background if stale or expired
   syncActiveSeasonBanner(false).then(changed => {
@@ -875,12 +917,51 @@ async function triggerSummon(mode, count) {
   let finished = false;
 
   function showSummaryModal() {
-    const cardsHtml = res.results.map((item, idx) => {
+    let displayList = [];
+    if (count > 10) {
+      const grouped = new Map();
+      for (const item of res.results) {
+        const cid = item.char.id;
+        if (!grouped.has(cid)) {
+          grouped.set(cid, { char: item.char, isNew: item.isNew, qty: 1 });
+        } else {
+          const g = grouped.get(cid);
+          g.qty += 1;
+          if (item.isNew) g.isNew = true;
+        }
+      }
+      displayList = Array.from(grouped.values()).sort((a, b) =>
+        b.char.rarity - a.char.rarity || b.qty - a.qty
+      );
+    } else {
+      displayList = res.results.map(item => ({ char: item.char, isNew: item.isNew, qty: 1 }));
+    }
+
+    const rCounts = { 6: 0, 5: 0, 4: 0, low: 0 };
+    for (const item of res.results) {
+      const r = item.char.rarity;
+      if (r >= 6) rCounts[6] += 1;
+      else if (r === 5) rCounts[5] += 1;
+      else if (r === 4) rCounts[4] += 1;
+      else rCounts.low += 1;
+    }
+
+    const summaryBarHtml = count > 10 ? `
+      <div style="display:flex;justify-content:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;font-size:11px;font-weight:900;background:#0f172a;border:1px solid #334155;border-radius:10px;padding:6px 8px;">
+        <span style="color:${RARITIES[6].color};">6★: ${rCounts[6]}</span>
+        <span style="color:${RARITIES[5].color};">5★: ${rCounts[5]}</span>
+        <span style="color:${RARITIES[4].color};">4★: ${rCounts[4]}</span>
+        <span style="color:#94a3b8;">1-3★: ${rCounts.low}</span>
+      </div>
+    ` : '';
+
+    const cardsHtml = displayList.map((item, idx) => {
       const c = CHAR_MAP[item.char.id] || item.char;
       const imgSrc = resolveAsset(c.img);
       return `
-        <div class="summon-card rarity-${c.rarity}" data-expand-char="${c.id}" title="Toque para expandir" style="animation-delay:${idx * 0.05}s;cursor:pointer;">
+        <div class="summon-card rarity-${c.rarity}" data-expand-char="${c.id}" title="Toque para expandir" style="animation-delay:${Math.min(idx, 14) * 0.04}s;cursor:pointer;">
           ${item.isNew ? '<span class="summon-new-tag">NOVO!</span>' : ''}
+          ${item.qty > 1 ? `<span class="summon-count-badge">×${item.qty}</span>` : ''}
           <div class="summon-card-inner">
             <div class="img-clip square"><img class="face-focus" src="${imgSrc}" alt="${c.name}" style="${faceStyle(c, 1.35)}" /></div>
             <div style="font-size:12px;font-weight:800;margin-top:4px;">${elIcon(c.element)} ${c.name}</div>
@@ -890,13 +971,14 @@ async function triggerSummon(mode, count) {
       `;
     }).join('');
 
-    const costAgain = mode === 'gem' ? GACHA_COSTS[`gem${count}`] : GACHA_COSTS[`gold${count}`];
+    const costAgain = getGachaCost(count);
     const canAgain = state.gems >= costAgain;
 
     openModal(`
-      <div class="modal-box">
+      <div class="modal-box" style="max-height:86vh;overflow-y:auto;">
         <button class="modal-close" id="close-summon">✕</button>
-        <h3 style="text-align:center;color:#fde047;margin-bottom:4px;">${ICONS.summon} Resultado da Invocação (${count}x)</h3>
+        <h3 style="text-align:center;color:#fde047;margin-bottom:6px;">${ICONS.summon} Resultado da Invocação (${count}x)</h3>
+        ${summaryBarHtml}
         <div class="summon-results-grid ${count === 1 ? 'single' : ''}">${cardsHtml}</div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">
           <button class="btn btn-ghost" id="btn-summon-ok">Continuar</button>
@@ -1092,8 +1174,13 @@ function renderCollection() {
         `;
       }
       const charPower = getCharStats(c.id, entry).power;
+      const guardBuilding = getGuardianBuildingForChar(state, c.id);
       const editBorder = teamEditMode
-        ? (inTeam ? 'box-shadow:0 0 0 2px #4ade80, 0 0 14px rgba(74,222,128,0.45);' : 'box-shadow:0 0 0 1.5px rgba(56,189,248,0.65);')
+        ? (inTeam
+            ? 'box-shadow:0 0 0 2px #4ade80, 0 0 14px rgba(74,222,128,0.45);'
+            : guardBuilding
+              ? 'opacity:0.6;box-shadow:0 0 0 1.5px rgba(245,158,11,0.7);'
+              : 'box-shadow:0 0 0 1.5px rgba(56,189,248,0.65);')
         : '';
       return `
         <div class="col-card-wrap" data-char-id="${c.id}">
@@ -1103,8 +1190,14 @@ function renderCollection() {
             ${teamEditMode
               ? (inTeam
                   ? '<span class="team-badge" style="background:#16a34a;">✓ TIME</span>'
-                  : '<span class="team-badge" style="background:#0284c7;">+ EQUIPAR</span>')
-              : (inTeam ? '<span class="team-badge">TIME</span>' : '')}
+                  : guardBuilding
+                    ? '<span class="guardian-badge">GUARDA</span>'
+                    : '<span class="team-badge" style="background:#0284c7;">+ EQUIPAR</span>')
+              : (inTeam
+                  ? '<span class="team-badge">TIME</span>'
+                  : guardBuilding
+                    ? '<span class="guardian-badge">GUARDA</span>'
+                    : '')}
             ${entry.awake > 0 ? `<span class="awake-badge">+${entry.awake}</span>` : ''}
             <div class="stars-bar">${starsStr(c.rarity)}</div>
           </div>
@@ -1280,6 +1373,13 @@ function renderCollection() {
         return;
       }
 
+      const guardB = getGuardianBuildingForChar(state, cid);
+      if (guardB) {
+        sfx.click();
+        showToast(`${CHAR_MAP[cid]?.name || 'Herói'} está guardando ${guardB.name}! Remova do prédio primeiro.`, 'error');
+        return;
+      }
+
       // Dynamic Swap: if a team slot is selected, put cid into that slot (swapping if already in team!)
       if (selectedTeamSlot !== null) {
         const existingIdx = state.team.indexOf(cid);
@@ -1376,20 +1476,19 @@ function openCombineModal(lastResult = null) {
     `;
   }).join('');
 
-  // Eligible owned cards of selected rarity (any card not protected by being in active team!)
-  const getAvailForChar = cid => {
-    const entry = state.owned[cid];
-    if (!entry) return 0;
-    const inTeam = state.team.includes(cid);
-    return inTeam ? Math.max(0, (entry.count || 1) - 1) : (entry.count || 0);
-  };
+  // Eligible owned cards of selected rarity (protects 1 copy of heroes in Team or guarding a Building!)
+  const getAvailForChar = cid => getCombinableAvailForChar(state, cid);
 
   const eligible = CHARACTERS
     .filter(c => c.rarity === combineRarity && state.owned[c.id] && getAvailForChar(c.id) > 0)
     .sort((a, b) => getAvailForChar(b.id) - getAvailForChar(a.id));
 
+  const availInTab = getCombinableCountByRarity(state, combineRarity);
+  const possibleInTab = Math.floor(availInTab / COMBINE_REQUIRED);
+  const canCascadeAny = [1, 2, 3, 4].some(r => getCombinableCountByRarity(state, r) >= COMBINE_REQUIRED);
+
   const pickerHtml = eligible.length === 0
-    ? `<div style="grid-column:1/-1;text-align:center;padding:18px 8px;color:#94a3b8;font-size:11px;">Nenhuma carta <strong>${combineRarity}★</strong> disponível fora do time ativo.</div>`
+    ? `<div style="grid-column:1/-1;text-align:center;padding:18px 8px;color:#94a3b8;font-size:11px;">Nenhuma carta <strong>${combineRarity}★</strong> disponível fora do time e dos prédios.</div>`
     : eligible.map(c => {
       const totalAvail = getAvailForChar(c.id);
       const used = usedMap[c.id] || 0;
@@ -1409,6 +1508,46 @@ function openCombineModal(lastResult = null) {
     }).join('');
 
   const resultHtml = lastResult ? (() => {
+    if (Array.isArray(lastResult.batchResults) && lastResult.batchResults.length > 0) {
+      const grouped = new Map();
+      for (const item of lastResult.batchResults) {
+        const cid = item.char.id;
+        if (!grouped.has(cid)) {
+          grouped.set(cid, { char: item.char, isNew: item.isNew, qty: 1 });
+        } else {
+          const g = grouped.get(cid);
+          g.qty += 1;
+          if (item.isNew) g.isNew = true;
+        }
+      }
+      const list = Array.from(grouped.values()).sort((a, b) => b.char.rarity - a.char.rarity || b.qty - a.qty);
+      const maxR = list[0]?.char?.rarity || 2;
+      const rar = RARITIES[maxR] || RARITIES[2];
+      const miniCards = list.map(item => {
+        const c = item.char;
+        return `
+          <div style="text-align:center;">
+            <div class="col-card rarity-${c.rarity}" style="width:100%;aspect-ratio:1;position:relative;">
+              <div class="img-clip"><img class="face-focus" src="${c.img}" alt="${c.name}" style="${faceStyle(c, 1.35)}" /></div>
+              ${item.qty > 1 ? `<span class="summon-count-badge" style="font-size:9px;padding:0 5px;">×${item.qty}</span>` : ''}
+              ${item.isNew ? '<span class="team-badge" style="background:#16a34a;font-size:8px;">NOVO</span>' : ''}
+            </div>
+            <div style="font-size:9px;font-weight:800;color:#f8fafc;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${c.name}</div>
+            <div style="font-size:8.5px;color:${RARITIES[c.rarity]?.color || '#fde047'};">${c.rarity}★</div>
+          </div>
+        `;
+      }).join('');
+      return `
+        <div style="margin-bottom:10px;padding:10px;border-radius:14px;background:linear-gradient(135deg,rgba(15,23,42,0.96),rgba(30,41,59,0.92));border:1.5px solid ${rar.color};box-shadow:0 0 16px ${rar.glow};">
+          <div style="font-size:11px;font-weight:900;color:${rar.color};margin-bottom:8px;">
+            ${lastResult.batchTitle || `Forja em Lote: ${lastResult.batchResults.length} cartas geradas!`}
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;max-height:190px;overflow-y:auto;">
+            ${miniCards}
+          </div>
+        </div>
+      `;
+    }
     const c = lastResult.char;
     const rar = RARITIES[c.rarity];
     return `
@@ -1432,12 +1571,22 @@ function openCombineModal(lastResult = null) {
       <button class="modal-close" id="close-combine">✕</button>
       <h3 style="color:#fde047;font-size:17px;margin-bottom:4px;">Altar de Combinação</h3>
       <p style="font-size:11px;color:#cbd5e1;line-height:1.4;margin-bottom:10px;">
-        Escolha quaisquer <strong>5 cartas da mesma raridade</strong> abaixo para forjar <strong>1 carta aleatória</strong> de raridade superior! (Personagens equipadas no time ativo ficam protegidas.)
+        Combine <strong>5 cartas da mesma raridade</strong> por <strong>1 carta superior</strong> (até 5★). Time ativo e Guardiões ficam protegidos.
       </p>
 
       ${resultHtml}
 
-      <div style="display:flex;gap:4px;margin-bottom:10px;flex-wrap:wrap;">${rarTabsHtml}</div>
+      <div style="display:flex;gap:4px;margin-bottom:8px;flex-wrap:wrap;">${rarTabsHtml}</div>
+
+      <!-- BATCH COMBINE ACTIONS -->
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:10px;">
+        <button type="button" class="btn ${possibleInTab > 0 ? 'btn-primary' : 'btn-ghost'} btn-sm" id="btn-comb-all-tier" ${possibleInTab > 0 ? '' : 'disabled'} style="padding:8px 6px;font-size:11px;">
+          Combinar ${combineRarity}★ (${possibleInTab}x)
+        </button>
+        <button type="button" class="btn ${canCascadeAny ? 'btn-purple' : 'btn-ghost'} btn-sm" id="btn-comb-all-cascade" ${canCascadeAny ? '' : 'disabled'} style="padding:8px 6px;font-size:11px;">
+          Forjar Todas (1★ a 4★)
+        </button>
+      </div>
 
       <!-- 5 SACRIFICE SLOTS -->
       <div style="background:#0f172a;border:1.5px solid ${readyToCombine ? dstInfo.color : '#334155'};border-radius:14px;padding:10px;margin-bottom:10px;">
@@ -1520,6 +1669,40 @@ function openCombineModal(lastResult = null) {
     openCombineModal(null);
   };
 
+  document.getElementById('btn-comb-all-tier').onclick = () => {
+    const res = combineAllByRarity(state, combineRarity);
+    if (!res.ok) {
+      showToast(res.reason, 'error');
+      return;
+    }
+    combineSlots = [];
+    const maxR = Math.max(...res.results.map(x => x.char.rarity));
+    sfx.summonReveal(maxR);
+    updateHUD();
+    showToast(`${res.count}x combinações ${res.sourceRarity}★ → ${res.targetRarity}★ concluídas!`, 'success');
+    openCombineModal({
+      batchResults: res.results,
+      batchTitle: `Forja ${res.sourceRarity}★ → ${res.targetRarity}★ (${res.count} cartas geradas!)`,
+    });
+  };
+
+  document.getElementById('btn-comb-all-cascade').onclick = () => {
+    const res = combineAllCascade(state);
+    if (!res.ok) {
+      showToast(res.reason, 'error');
+      return;
+    }
+    combineSlots = [];
+    const maxR = Math.max(...res.results.map(x => x.char.rarity));
+    sfx.summonReveal(maxR);
+    updateHUD();
+    showToast(`${res.totalCombines} combinações em cascata concluídas (até 5★)!`, 'success');
+    openCombineModal({
+      batchResults: res.results,
+      batchTitle: `Forja Total (1★ a 4★): ${res.totalCombines} cartas geradas!`,
+    });
+  };
+
   document.getElementById('btn-comb-execute').onclick = () => {
     const res = combineSelectedCards(state, combineRarity, combineSlots);
     if (!res.ok) {
@@ -1546,6 +1729,8 @@ function openCharModal(charId) {
   const el = ELEMENTS[c.element];
   const rar = RARITIES[c.rarity];
   const inTeam = state.team.includes(charId);
+  const guardBuilding = getGuardianBuildingForChar(state, charId);
+  const guardInfo = guardBuilding ? getHeroGuardianPowerForBuilding(state, charId, guardBuilding) : null;
   const isFeatured = state.featuredId === charId;
   const lvCost = getLevelUpCost(entry.level, c.rarity);
   const canFuse = entry.count >= 2;
@@ -1567,6 +1752,7 @@ function openCharModal(charId) {
           <div style="font-size:12px;color:#cbd5e1;">${c.title}</div>
           <div style="color:#fde047;font-size:13px;margin-top:2px;">${starsStr(c.rarity)} ${entry.awake > 0 ? `<span style="color:#c084fc;font-weight:900;">+${entry.awake}</span>` : ''}</div>
           <div style="font-size:11px;color:#94a3b8;margin-top:3px;">Cópias: <strong style="color:#fff;">x${entry.count}</strong> • Nível <strong style="color:#fde047;">${entry.level}</strong> <span style="color:#4ade80;font-weight:700;">(+${stats.growthPct}%/nv)</span></div>
+          ${guardBuilding ? `<div style="margin-top:4px;font-size:10px;font-weight:900;color:#fbbf24;">Guardando ${guardBuilding.name} (+${guardInfo.totalPct}%) • Fora do combate</div>` : ''}
         </div>
       </div>
 
@@ -1643,8 +1829,8 @@ function openCharModal(charId) {
       </div>
 
       <div class="detail-actions">
-        <button class="btn ${inTeam ? 'btn-danger' : 'btn-green'}" id="btn-toggle-team">
-          ${inTeam ? 'Remover do Time' : 'Equipar no Time'}
+        <button class="btn ${inTeam ? 'btn-danger' : guardBuilding ? 'btn-gold' : 'btn-green'}" id="btn-toggle-team">
+          ${inTeam ? 'Remover do Time' : guardBuilding ? 'Retirar da Guarda' : 'Equipar no Time'}
         </button>
         <button class="btn btn-ghost" id="btn-set-featured" ${isFeatured ? 'disabled' : ''}>
           ${isFeatured ? 'Em Destaque' : 'Destacar na Home'}
@@ -1759,8 +1945,19 @@ function openCharModal(charId) {
   syncUpgradePanel();
 
   document.getElementById('btn-toggle-team').onclick = () => {
+    if (guardBuilding) {
+      const r = assignBuildingGuardian(state, guardBuilding.id, null);
+      if (r.ok) {
+        sfx.click();
+        showToast(`${c.name} saiu da guarda de ${guardBuilding.name} e pode lutar novamente!`);
+        updateHUD();
+        renderScreen();
+        openCharModal(charId);
+      }
+      return;
+    }
     const res = toggleTeamMember(state, charId);
-    if (!res.ok && res.reason) showToast(res.reason);
+    if (!res.ok && res.reason) showToast(res.reason, 'error');
     else {
       sfx.click();
       updateHUD();
@@ -2109,8 +2306,8 @@ function openPrestigeModal() {
         <div style="color:#cbd5e1;">• Renda Passiva (nível de todos os Prédios + ouro/gemas acumulados)</div>
         <div style="color:#cbd5e1;">• Estado atual do Underworld Boss (Nível ${state.underworldBoss?.level || 1})</div>
         <div style="color:#cbd5e1;">• Todas as suas personagens, cópias, fusões e diamantes restantes</div>
-        <div style="color:#fb7185;font-weight:800;margin-top:6px;">🔄 O que RESETA:</div>
-        <div style="color:#cbd5e1;">• Campanha volta para 1-1 (com bônus de 1ª vitória renovado!)</div>
+        <div style="color:#fb7185;font-weight:800;margin-top:6px;">O que RESETA:</div>
+        <div style="color:#cbd5e1;">• Campanha volta para 1-1 em todas as dificuldades (Normal, Difícil, Pesadelo e Abissal, com bônus de 1ª vitória renovado!)</div>
         <div style="color:#cbd5e1;">• Nível da conta e das personagens volta ao Nv. 1 (sem level cap!)</div>
       </div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
@@ -2130,6 +2327,7 @@ function openPrestigeModal() {
       showToast(res.reason, 'error');
       return;
     }
+    activeChapter = 1;
     sfx.victory();
     closeModal();
     updateHUD();
@@ -4164,7 +4362,8 @@ function renderQuests() {
   const pending = getPendingBuildingIncome(state);
   const expStatus = getActiveExpeditionStatus(state);
   const hasBuildingLoot = buildingsUnlocked && (pending.gold >= 1 || pending.gems >= 1);
-  const hasBuildingAlert = hasBuildingLoot || Boolean(expStatus?.done);
+  const hasUnreadRaid = Boolean(state.lastRaidReport && !state.lastRaidReport.seen);
+  const hasBuildingAlert = hasBuildingLoot || Boolean(expStatus?.done) || hasUnreadRaid;
 
   const subTabsHtml = `
     <div class="sub-tabs-3">
@@ -4224,14 +4423,51 @@ function renderQuests() {
         </div>
       `;
     } else {
+      checkCitadelRaid(state);
       const citadel = getCitadelBonuses(state);
       const fillPct = pending.maxHours > 0 ? Math.min(100, Math.round((pending.elapsedHours / pending.maxHours) * 100)) : 0;
+
+      const raidRep = state.lastRaidReport && !state.lastRaidReport.seen ? state.lastRaidReport : null;
+      const raidBannerHtml = raidRep ? (
+        raidRep.type === 'defended'
+          ? `
+            <div class="raid-banner defended">
+              <div style="min-width:0;">
+                <div style="font-size:12px;font-weight:900;color:#4ade80;">Invasão Repelida: ${raidRep.buildingName}</div>
+                <div style="font-size:10px;color:#e2e8f0;margin-top:2px;">
+                  ${raidRep.guardianName} (${fmt(raidRep.guardianPower)} Poder) segurou o ataque!
+                  <strong style="color:#fde047;">+${fmt(raidRep.gold)}G • +${fmt(raidRep.gems)} 💎</strong>
+                </div>
+              </div>
+              <button class="btn btn-ghost btn-sm" id="btn-dismiss-raid" style="font-size:10px;padding:4px 8px;">OK</button>
+            </div>
+          `
+          : `
+            <div class="raid-banner raided">
+              <div style="min-width:0;">
+                <div style="font-size:12px;font-weight:900;color:#fb7185;">Prédio Invadido: ${raidRep.buildingName}</div>
+                <div style="font-size:10px;color:#fecdd3;margin-top:2px;">
+                  Caiu <strong>Nv.${raidRep.oldLevel} → Nv.${raidRep.newLevel}</strong> (precisava ${fmt(raidRep.reqPower)} Poder).
+                  ${raidRep.lostGold > 0 || raidRep.lostGems > 0 ? `Saque: -${fmt(raidRep.lostGold)}G${raidRep.lostGems > 0 ? ` -${fmt(raidRep.lostGems)}💎` : ''}` : ''}
+                </div>
+              </div>
+              <button class="btn btn-ghost btn-sm" id="btn-dismiss-raid" style="font-size:10px;padding:4px 8px;">OK</button>
+            </div>
+          `
+      ) : '';
+
+      const raidEligible = BUILDINGS.filter(b => (state.buildings?.[b.id] || 0) >= 2);
+      const safeCount = raidEligible.filter(b => getBuildingDefenseStatus(state, b).isProtected).length;
+      const nextRaidMs = getNextRaidCountdownMs(state);
+      const raidStatusTxt = raidEligible.length > 0
+        ? `Defesa ${safeCount}/${raidEligible.length} • Próx. ataque ${formatDurationShort(nextRaidMs)}`
+        : 'Permanentes';
 
       const citadelBonusesHtml = `
         <div class="citadel-summary">
           <div class="citadel-summary-head">
             <span>${ICONS.castle} Bônus da Cidadela</span>
-            <span style="font-size:9px;color:#94a3b8;font-weight:700;">Permanentes</span>
+            <span style="font-size:9px;color:${raidEligible.length > 0 && safeCount < raidEligible.length ? '#fda4af' : '#94a3b8'};font-weight:800;">${raidStatusTxt}</span>
           </div>
           <div class="citadel-stats-grid">
             <div class="citadel-stat-chip">
@@ -4325,21 +4561,30 @@ function renderQuests() {
         const canBuy5 = !isMax && multi5.count > 1 && state.gold >= multi5.cost;
         const rate = getBuildingSingleRate(state, b);
         const gInfo = getBuildingGuardianBonus(state, b);
+        const def = getBuildingDefenseStatus(state, b);
         const guardian = gInfo.charId ? CHAR_MAP[gInfo.charId] : null;
+        const gEntry = gInfo.charId ? state.owned?.[gInfo.charId] : null;
         const prefEl = ELEMENTS[b.preferredElement];
 
         const rateParts = [];
         if (b.goldPerHour > 0) rateParts.push(`${ICONS.gold} ${fmt(lv > 0 ? rate.goldPerHour : b.goldPerHour)}/h`);
         if (b.gemsPerHour > 0) rateParts.push(`${ICONS.gem} ${lv > 0 ? rate.gemsPerHour : b.gemsPerHour}/h`);
 
+        const defPillHtml = def.needsDefense
+          ? (def.isProtected
+              ? `<span class="defense-pill safe">Seguro</span>`
+              : `<span class="defense-pill risk">Em Risco • Req. ${fmt(def.reqPower)}</span>`)
+          : '';
+
         return `
-          <div class="citadel-build-card" style="--b-color:${prefEl.color};">
+          <div class="citadel-build-card" style="--b-color:${prefEl.color};${def.needsDefense && !def.isProtected ? 'border-color:rgba(251,113,133,0.45);' : ''}">
             <div class="citadel-build-top">
               <div style="flex:1;min-width:0;">
                 <div class="citadel-build-title">
                   <span>${b.name}</span>
                   <span class="citadel-lv-pill">Nv.${lv}/${b.maxLevel}</span>
                   <span style="font-size:10px;color:${prefEl.color};">${elIcon(b.preferredElement)}</span>
+                  ${defPillHtml}
                 </div>
                 <div style="font-size:10px;color:#7dd3fc;font-weight:700;margin-top:3px;">${b.bonusLabel}</div>
                 <div style="font-size:11px;color:#4ade80;font-weight:800;margin-top:2px;">${rateParts.join(' • ')}</div>
@@ -4358,12 +4603,12 @@ function renderQuests() {
 
             <div class="citadel-guardian-row">
               <div style="display:flex;align-items:center;gap:7px;min-width:0;">
-                ${guardian ? `
+                ${guardian && gEntry ? `
                   <img src="${resolveAsset(guardian.img)}" alt="${guardian.name}" style="width:28px;height:28px;border-radius:7px;object-fit:cover;object-position:${guardian.facePos || '50% 22%'};border:1.5px solid ${RARITIES[guardian.rarity]?.color || '#64748b'};" />
                   <div style="min-width:0;">
-                    <div style="font-size:11px;font-weight:900;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${guardian.name}</div>
+                    <div style="font-size:11px;font-weight:900;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${guardian.name} <span style="font-size:9.5px;color:#fde047;">Nv.${gEntry.level}</span></div>
                     <div style="font-size:9.5px;color:#4ade80;font-weight:800;">
-                      +${gInfo.totalPct}% ${gInfo.elementMatch ? '<span style="color:#fde047;">• Sinergia</span>' : ''}
+                      Poder ${fmt(gInfo.guardianPower)} • +${gInfo.totalPct}% ${gInfo.elementMatch ? '<span style="color:#fde047;">• Sinergia</span>' : ''}
                     </div>
                   </div>
                 ` : `
@@ -4379,6 +4624,7 @@ function renderQuests() {
       }).join('');
 
       bodyHtml = `
+        ${raidBannerHtml}
         ${citadelBonusesHtml}
         <div class="income-collector-card" style="padding:10px;margin-bottom:10px;">
           <div class="income-row" style="margin-bottom:6px;">
@@ -4472,6 +4718,12 @@ function renderQuests() {
       updateHUD();
       renderQuests();
     };
+  });
+
+  document.getElementById('btn-dismiss-raid')?.addEventListener('click', () => {
+    dismissCitadelRaidReport(state);
+    sfx.click();
+    renderQuests();
   });
 
   document.getElementById('btn-collect-income')?.addEventListener('click', () => {
@@ -4569,27 +4821,42 @@ function openBuildingGuardianModal(buildingId) {
   if (!b) return;
   const currentId = state.buildingHeroes?.[buildingId] || null;
   const prefEl = ELEMENTS[b.preferredElement];
+  const def = getBuildingDefenseStatus(state, b);
 
   const ownedList = Object.keys(state.owned || {})
     .filter(id => CHAR_MAP[id])
     .map(id => {
       const info = getHeroGuardianPowerForBuilding(state, id, b);
       const usedWhere = BUILDINGS.find(ob => ob.id !== buildingId && state.buildingHeroes?.[ob.id] === id);
-      return { id, c: CHAR_MAP[id], entry: state.owned[id], info, usedWhere };
+      const inTeam = (state.team || []).includes(id);
+      return { id, c: CHAR_MAP[id], entry: state.owned[id], info, usedWhere, inTeam };
     })
-    .sort((a, x) => x.info.totalPct - a.info.totalPct || x.c.rarity - a.c.rarity);
+    .sort((a, x) => {
+      // Put current guardian first, then free heroes sorted by bonus & power, then active team members last
+      if (a.id === currentId) return -1;
+      if (x.id === currentId) return 1;
+      if (a.inTeam !== x.inTeam) return a.inTeam ? 1 : -1;
+      return x.info.totalPct - a.info.totalPct || x.info.guardianPower - a.info.guardianPower;
+    });
 
   const listHtml = ownedList.map(item => {
     const isCur = item.id === currentId;
+    const canDefend = !def.needsDefense || item.info.guardianPower >= def.reqPower;
     return `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 8px;border-radius:10px;background:${isCur ? 'rgba(250,204,21,0.16)' : '#0f172a'};border:1px solid ${isCur ? '#facc15' : item.info.elementMatch ? '#4ade8055' : '#1e293b'};margin-bottom:6px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 8px;border-radius:10px;background:${isCur ? 'rgba(250,204,21,0.16)' : '#0f172a'};border:1px solid ${isCur ? '#facc15' : canDefend && def.needsDefense ? '#4ade8055' : '#1e293b'};margin-bottom:6px;">
         <div style="display:flex;align-items:center;gap:8px;min-width:0;">
           <img src="${resolveAsset(item.c.img)}" alt="${item.c.name}" style="width:36px;height:36px;border-radius:8px;object-fit:cover;object-position:${item.c.facePos || '50% 22%'};border:1.5px solid ${RARITIES[item.c.rarity]?.color || '#64748b'};" />
           <div style="min-width:0;text-align:left;">
-            <div style="font-size:12px;font-weight:900;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${elIcon(item.c.element)} ${item.c.name} <span style="color:${RARITIES[item.c.rarity]?.color};font-size:10px;">${item.c.rarity}★</span></div>
+            <div style="font-size:12px;font-weight:900;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+              ${elIcon(item.c.element)} ${item.c.name} <span style="color:${RARITIES[item.c.rarity]?.color};font-size:10px;">${item.c.rarity}★ Nv.${item.entry.level}</span>
+            </div>
             <div style="font-size:10px;color:#4ade80;font-weight:800;">
-              +${item.info.totalPct}% produção ${item.info.elementMatch ? '<span style="color:#fde047;">• Sinergia +25%</span>' : ''}
-              ${item.usedWhere ? `<span style="color:#94a3b8;"> (em ${item.usedWhere.name})</span>` : ''}
+              Poder ${fmt(item.info.guardianPower)} • +${item.info.totalPct}%${item.info.elementMatch ? ' <span style="color:#fde047;">• Sinergia</span>' : ''}
+            </div>
+            <div style="font-size:9px;margin-top:1px;display:flex;gap:5px;flex-wrap:wrap;">
+              ${def.needsDefense ? (canDefend ? '<span style="color:#4ade80;font-weight:900;">Defende invasão</span>' : `<span style="color:#fda4af;font-weight:800;">Falta ${fmt(def.reqPower - item.info.guardianPower)} Poder</span>`) : ''}
+              ${item.inTeam ? '<span style="color:#fb923c;font-weight:900;">Sai do Time</span>' : ''}
+              ${item.usedWhere ? `<span style="color:#94a3b8;">em ${item.usedWhere.name}</span>` : ''}
             </div>
           </div>
         </div>
@@ -4604,8 +4871,8 @@ function openBuildingGuardianModal(buildingId) {
     <div class="modal-box" style="max-height:84vh;overflow-y:auto;">
       <button class="modal-close" id="close-guardian">✕</button>
       <h3 style="color:#fde047;margin-bottom:4px;">Guardião: ${b.name}</h3>
-      <p style="font-size:11px;color:#cbd5e1;margin-bottom:10px;">
-        Heróis de <strong style="color:${prefEl.color};">${prefEl.name}</strong> ganham <strong>+25% de Sinergia Elemental</strong>. O herói continua livre para o time de batalha!
+      <p style="font-size:11px;color:#cbd5e1;margin-bottom:8px;line-height:1.4;">
+        O Guardião <strong>não luta no Time</strong> enquanto protege o prédio. Nível e Poder aumentam bônus e defesa${def.needsDefense ? ` (Req. <strong style="color:#fde047;">${fmt(def.reqPower)} Poder</strong>)` : ''}. <strong style="color:${prefEl.color};">${prefEl.name}</strong> dá +25%.
       </p>
       <div>${listHtml}</div>
     </div>
@@ -4620,7 +4887,13 @@ function openBuildingGuardianModal(buildingId) {
       closeModal();
       updateHUD();
       renderQuests();
-      showToast(cid ? `${CHAR_MAP[cid].name} alocado em ${b.name}!` : `Guardião removido de ${b.name}.`);
+      if (!cid) {
+        showToast(`Guardião removido de ${b.name}.`);
+      } else if (res.removedFromTeam) {
+        showToast(`${CHAR_MAP[cid].name} saiu do Time para guardar ${b.name}!`);
+      } else {
+        showToast(`${CHAR_MAP[cid].name} agora guarda ${b.name}!`);
+      }
     };
   });
 }
@@ -6009,6 +6282,15 @@ async function bootApp() {
   window.addEventListener('pagehide', () => flushCloudSave(state));
 
   await syncActiveSeasonBanner(true);
+
+  const bootRaid = checkCitadelRaid(state);
+  if (bootRaid) {
+    if (bootRaid.type === 'defended') {
+      showToast(`Invasão repelida em ${bootRaid.buildingName}! +${fmt(bootRaid.gold)}G e +${fmt(bootRaid.gems)} Diamantes!`, 'success');
+    } else {
+      showToast(`Alerta: ${bootRaid.buildingName} foi invadido (Nv.${bootRaid.oldLevel} → Nv.${bootRaid.newLevel})! Veja na aba Prédios.`, 'error');
+    }
+  }
 
   updateHUD();
   renderScreen();

@@ -2926,3 +2926,99 @@ h1, h2, h3, .featured-name, .art-lightbox-caption h3, .gacha-hero-banner h3 {
   padding-top: 7px;
   border-top: 1px solid rgba(148, 163, 184, 0.14);
 }
+
+.defense-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 9.5px;
+  font-weight: 900;
+  padding: 2px 7px;
+  border-radius: 99px;
+  white-space: nowrap;
+}
+
+.defense-pill.safe {
+  color: #4ade80;
+  background: rgba(34, 197, 94, 0.14);
+  border: 1px solid rgba(74, 222, 128, 0.45);
+}
+
+.defense-pill.risk {
+  color: #fda4af;
+  background: rgba(225, 29, 72, 0.18);
+  border: 1px solid rgba(251, 113, 133, 0.55);
+}
+
+.raid-banner {
+  border-radius: 13px;
+  padding: 10px 11px;
+  margin-bottom: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.raid-banner.defended {
+  background: linear-gradient(135deg, rgba(20, 83, 45, 0.52), rgba(9, 13, 22, 0.94));
+  border: 1.5px solid rgba(74, 222, 128, 0.6);
+}
+
+.raid-banner.raided {
+  background: linear-gradient(135deg, rgba(136, 19, 55, 0.55), rgba(9, 13, 22, 0.95));
+  border: 1.5px solid rgba(251, 113, 133, 0.65);
+}
+
+.guardian-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 3;
+  background: linear-gradient(135deg, #f59e0b, #b45309);
+  color: #fff;
+  font-size: 8.5px;
+  font-weight: 900;
+  padding: 2px 5px;
+  border-radius: 6px;
+  letter-spacing: 0.3px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.6);
+}
+
+.gacha-mult-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 12px;
+  padding: 7px 9px;
+  margin-bottom: 9px;
+}
+
+.gacha-mult-presets {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.gacha-mult-step {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.summon-count-badge {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  z-index: 4;
+  background: rgba(2, 6, 23, 0.92);
+  border: 1px solid #fde047;
+  color: #fde047;
+  font-size: 10px;
+  font-weight: 900;
+  padding: 1px 6px;
+  border-radius: 99px;
+}

@@ -2,8 +2,8 @@
 // ANIME WARLORDS — State, Gacha & Mechanics
 // ==========================================
 
-import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, GUILD_EXPEDITIONS, ACHIEVEMENTS, GACHA_COSTS, STELLAR_BANNER_6STAR_IDS, CAMPAIGN_DIFFICULTIES, DIFFICULTY_MAP } from './data.js?v=102';
-import { generateSessionToken, generateTransferCode, scheduleCloudSave, updateCloudTeamMeta } from './cloud.js?v=102';
+import { CHARACTERS, CHAR_MAP, ELEMENTS, RARITIES, STAGES, QUICK_QUESTS, BUILDINGS, BUILDINGS_UNLOCK_LEVEL, GUILD_EXPEDITIONS, ACHIEVEMENTS, GACHA_COSTS, STELLAR_BANNER_6STAR_IDS, CAMPAIGN_DIFFICULTIES, DIFFICULTY_MAP } from './data.js?v=103';
+import { generateSessionToken, generateTransferCode, scheduleCloudSave, updateCloudTeamMeta } from './cloud.js?v=103';
 
 const SAVE_KEY = 'anime_warlords_save_v1';
 const ENERGY_REGEN_SECONDS = 25; // Fast & fun regen (1 energy every 25s)
@@ -50,6 +50,8 @@ export function createInitialState() {
     lastBuildingCollect: Date.now(),
     bankedBuildingGold: 0,
     bankedBuildingGems: 0,
+    lastRaidCheckAt: Date.now(),
+    lastRaidReport: null,
     achievementTiers: {},
     totalVictories: 0,
     underworldBoss: { level: 1, kills: 0 },
@@ -100,9 +102,11 @@ export function sanitizeLoadedState(parsed) {
   const rawGuardians = merged.buildingHeroes || {};
   const cleanGuardians = {};
   const usedGuardianIds = new Set();
+  const teamSet = new Set(merged.team);
   for (const b of BUILDINGS) {
     const cid = rawGuardians[b.id];
-    if (cid && cleanOwned[cid] && !usedGuardianIds.has(cid)) {
+    // Guardians cannot simultaneously be in the active battle team (prefer keeping battle team intact for legacy saves)
+    if (cid && cleanOwned[cid] && !usedGuardianIds.has(cid) && !teamSet.has(cid)) {
       cleanGuardians[b.id] = cid;
       usedGuardianIds.add(cid);
     } else {
@@ -110,6 +114,12 @@ export function sanitizeLoadedState(parsed) {
     }
   }
   merged.buildingHeroes = cleanGuardians;
+  if (!merged.lastRaidCheckAt || typeof merged.lastRaidCheckAt !== 'number') {
+    merged.lastRaidCheckAt = Date.now();
+  }
+  if (!merged.lastRaidReport || typeof merged.lastRaidReport !== 'object') {
+    merged.lastRaidReport = null;
+  }
   if (!merged.expeditions || typeof merged.expeditions !== 'object') {
     merged.expeditions = { active: null, completedCount: 0 };
   } else {
@@ -420,15 +430,23 @@ function pickCharacterByRarity(rarity, featured6StarIds = null) {
   return pool[Math.floor(Math.random() * pool.length)];
 }
 
+export function getGachaCost(count) {
+  const n = Math.max(1, Math.min(200, Math.floor(Number(count) || 1)));
+  const packs10 = Math.floor(n / 10);
+  const rem = n % 10;
+  return packs10 * GACHA_COSTS.gem10 + rem * GACHA_COSTS.gem1;
+}
+
 export function performGacha(state, mode, count, featured6StarIds = null) {
-  const activeMode = 'gem';
-  const costKey = `${activeMode}${count}`;
-  const cost = GACHA_COSTS[costKey];
+  const n = Math.max(1, Math.min(200, Math.floor(Number(count) || 1)));
+  const cost = getGachaCost(n);
   if (state.gems < cost) return { ok: false, reason: 'Diamantes insuficientes!' };
   state.gems -= cost;
 
   const results = [];
-  for (let i = 0; i < count; i++) {
+  let blockHas4Plus = false;
+  for (let i = 0; i < n; i++) {
+    if (i % 10 === 0) blockHas4Plus = false;
     let rarity;
     state.pity += 1;
     state.totalPulls += 1;
@@ -436,10 +454,12 @@ export function performGacha(state, mode, count, featured6StarIds = null) {
       rarity = Math.random() < 0.25 ? 6 : 5;
       state.pity = 0;
     } else {
-      const minR = (count === 10 && i === 9 && !results.some(r => r.char.rarity >= 4)) ? 4 : 1;
+      const isBlockEnd = n >= 10 && (i % 10 === 9);
+      const minR = (isBlockEnd && !blockHas4Plus) ? 4 : 1;
       rarity = pickRarity('gem', minR);
       if (rarity >= 5) state.pity = 0;
     }
+    if (rarity >= 4) blockHas4Plus = true;
 
     const char = pickCharacterByRarity(rarity, featured6StarIds);
     const isNew = !state.owned[char.id];
@@ -455,9 +475,8 @@ export function performGacha(state, mode, count, featured6StarIds = null) {
     results.push({ char, isNew });
   }
 
-  // Sort 10-pull display or keep dramatic order (put highest rarity last? Keep natural order so surprise hits!)
   saveState(state);
-  return { ok: true, results };
+  return { ok: true, results, cost, count: n };
 }
 
 export function levelUpChar(state, charId, count = 1) {
@@ -563,15 +582,19 @@ export function awakenAllChars(state) {
 // ==========================================
 export const COMBINE_REQUIRED = 5;
 
+export function getCombinableAvailForChar(state, cid) {
+  const entry = state.owned?.[cid];
+  if (!entry) return 0;
+  const protectedCopy = (state.team || []).includes(cid) || Boolean(getGuardianBuildingForChar(state, cid));
+  return protectedCopy ? Math.max(0, (entry.count || 1) - 1) : (entry.count || 0);
+}
+
 export function getCombinableCountByRarity(state, rarity) {
   let total = 0;
-  for (const [id, entry] of Object.entries(state.owned || {})) {
+  for (const id of Object.keys(state.owned || {})) {
     const base = CHAR_MAP[id];
     if (!base || base.rarity !== rarity) continue;
-    const inTeam = (state.team || []).includes(id);
-    // If in active team, protect 1 copy; otherwise ALL copies can be combined!
-    const avail = inTeam ? Math.max(0, (entry.count || 1) - 1) : (entry.count || 0);
-    total += avail;
+    total += getCombinableAvailForChar(state, id);
   }
   return total;
 }
@@ -594,15 +617,18 @@ export function combineSelectedCards(state, sourceRarity, selectedIds) {
     if (!base || !entry || base.rarity !== r) {
       return { ok: false, reason: `Todas as cartas escolhidas devem ser ${r}★.` };
     }
-    const inTeam = (state.team || []).includes(cid);
-    const maxAvail = inTeam ? Math.max(0, (entry.count || 1) - 1) : (entry.count || 0);
+    const maxAvail = getCombinableAvailForChar(state, cid);
     usage[cid] = (usage[cid] || 0) + 1;
     if (usage[cid] > maxAvail) {
+      const inTeam = (state.team || []).includes(cid);
+      const guardB = getGuardianBuildingForChar(state, cid);
       return {
         ok: false,
         reason: inTeam
           ? `${base.name} está equipada no Time! Remova do time primeiro ou use outra carta.`
-          : `Cópias insuficientes de ${base.name}.`,
+          : guardB
+            ? `${base.name} está guardando ${guardB.name}! Remova do prédio primeiro ou use outra carta.`
+            : `Cópias insuficientes de ${base.name}.`,
       };
     }
   }
@@ -630,6 +656,84 @@ export function combineSelectedCards(state, sourceRarity, selectedIds) {
   return { ok: true, char, isNew, sourceRarity: r, targetRarity };
 }
 
+function combineAllTierInternal(state, sourceRarity) {
+  const r = Number(sourceRarity);
+  if (r < 1 || r >= 5) return { ok: false, count: 0, results: [], sourceRarity: r, targetRarity: r + 1 };
+  const targetRarity = r + 1;
+  const targetPool = CHARACTERS.filter(c => c.rarity === targetRarity);
+  if (targetPool.length === 0) return { ok: false, count: 0, results: [], sourceRarity: r, targetRarity };
+
+  const candidates = Object.keys(state.owned || {})
+    .filter(id => CHAR_MAP[id]?.rarity === r && getCombinableAvailForChar(state, id) > 0)
+    .sort((a, b) => getCombinableAvailForChar(state, b) - getCombinableAvailForChar(state, a));
+
+  const flatPool = [];
+  for (const cid of candidates) {
+    const avail = getCombinableAvailForChar(state, cid);
+    for (let k = 0; k < avail; k++) flatPool.push(cid);
+  }
+
+  const possible = Math.floor(flatPool.length / COMBINE_REQUIRED);
+  if (possible <= 0) return { ok: false, count: 0, results: [], sourceRarity: r, targetRarity };
+
+  const consumeCount = possible * COMBINE_REQUIRED;
+  for (let i = 0; i < consumeCount; i++) {
+    const cid = flatPool[i];
+    if (!state.owned[cid]) continue;
+    state.owned[cid].count -= 1;
+    if (state.owned[cid].count <= 0) {
+      delete state.owned[cid];
+      if (state.featuredId === cid) {
+        state.featuredId = state.team[0] || Object.keys(state.owned)[0];
+      }
+    }
+  }
+
+  const results = [];
+  for (let i = 0; i < possible; i++) {
+    const char = targetPool[Math.floor(Math.random() * targetPool.length)];
+    const isNew = !state.owned[char.id];
+    if (isNew) {
+      state.owned[char.id] = { count: 1, level: 1, awake: 0 };
+      if (state.team.length < 4) state.team.push(char.id);
+    } else {
+      state.owned[char.id].count += 1;
+    }
+    results.push({ char, isNew, sourceRarity: r, targetRarity });
+  }
+
+  return { ok: true, count: possible, results, sourceRarity: r, targetRarity };
+}
+
+export function combineAllByRarity(state, sourceRarity) {
+  const r = Number(sourceRarity);
+  if (r < 1 || r >= 5) return { ok: false, reason: 'Raridade inválida (máximo: 4★ para 5★).' };
+  const res = combineAllTierInternal(state, r);
+  if (!res.ok) return { ok: false, reason: `Precisa de pelo menos ${COMBINE_REQUIRED} cartas ${r}★ disponíveis.` };
+  saveState(state);
+  return res;
+}
+
+export function combineAllCascade(state) {
+  const allResults = [];
+  const byTier = {};
+  let totalCombines = 0;
+  // Strictly stops at 4★ -> 5★ (never 5★ -> 6★)
+  for (const r of [1, 2, 3, 4]) {
+    const res = combineAllTierInternal(state, r);
+    if (res.ok && res.count > 0) {
+      totalCombines += res.count;
+      byTier[r] = res.count;
+      allResults.push(...res.results);
+    }
+  }
+  if (totalCombines <= 0) {
+    return { ok: false, reason: 'Nenhuma combinação disponível (1★ a 4★).' };
+  }
+  saveState(state);
+  return { ok: true, totalCombines, results: allResults, byTier };
+}
+
 export function toggleTeamMember(state, charId) {
   if (!state.owned[charId]) return { ok: false };
   const idx = state.team.indexOf(charId);
@@ -637,6 +741,10 @@ export function toggleTeamMember(state, charId) {
     if (state.team.length <= 1) return { ok: false, reason: 'Seu time precisa ter pelo menos 1 garota!' };
     state.team.splice(idx, 1);
   } else {
+    const guardB = getGuardianBuildingForChar(state, charId);
+    if (guardB) {
+      return { ok: false, reason: `${CHAR_MAP[charId]?.name || 'Herói'} está guardando ${guardB.name}! Remova do prédio primeiro.` };
+    }
     if (state.team.length >= 4) return { ok: false, reason: 'Time cheio (máximo 4)! Remova alguém primeiro.' };
     state.team.push(charId);
   }
@@ -648,7 +756,8 @@ export function autoOptimizeTeam(state) {
   const allOwned = Object.keys(state.owned).sort((a, b) => {
     return getCharStats(b, state.owned[b]).power - getCharStats(a, state.owned[a]).power;
   });
-  state.team = allOwned.slice(0, 4);
+  const freeOwned = allOwned.filter(id => !getGuardianBuildingForChar(state, id));
+  state.team = (freeOwned.length > 0 ? freeOwned : allOwned).slice(0, 4);
   if (state.team[0]) state.featuredId = state.team[0];
   saveState(state);
 }
@@ -802,32 +911,162 @@ export function quickFarmStage(state, stageId, times = 5, diffId = 'normal') {
 }
 
 // ==========================================
-// BUILDINGS, GUARDIANS & GUILD EXPEDITIONS (Citadel)
+// BUILDINGS, GUARDIANS, RAIDS & GUILD EXPEDITIONS (Citadel)
 // ==========================================
 const BASE_OFFLINE_HOURS = 12;
+export const RAID_INTERVAL_MS = 8 * 3600 * 1000; // 1 raid check every 8 hours
+
+export function getGuardianBuildingForChar(state, charId) {
+  if (!charId || !state?.buildingHeroes) return null;
+  for (const b of BUILDINGS) {
+    if (state.buildingHeroes[b.id] === charId) return b;
+  }
+  return null;
+}
+
+export function getBuildingDefenseReq(level) {
+  const lv = Math.max(0, Number(level) || 0);
+  if (lv < 2) return 0;
+  return Math.round(220 * Math.pow(lv, 1.52));
+}
 
 export function getHeroGuardianPowerForBuilding(state, charId, buildingOrId) {
   const b = typeof buildingOrId === 'string' ? BUILDINGS.find(x => x.id === buildingOrId) : buildingOrId;
   const c = CHAR_MAP[charId];
   const entry = state.owned?.[charId];
-  if (!b || !c || !entry) return { prodBonus: 0, effectBonus: 0, elementMatch: false, totalPct: 0 };
-  const rarityBonus = (c.rarity || 1) * 0.08; // 8% to 48%
+  if (!b || !c || !entry) {
+    return { prodBonus: 0, effectBonus: 0, elementMatch: false, totalPct: 0, guardianPower: 0 };
+  }
+  const stats = getCharStats(charId, entry);
+  const power = stats.power || 0;
+  const level = entry.level || 1;
+  const rarityBonus = (c.rarity || 1) * 0.06; // 6% to 36%
+  const levelBonus = Math.min(0.80, Math.round(Math.log2(level + 1) * 11) / 100); // scales strongly with level!
+  const powerBonus = Math.min(0.60, Math.round(Math.max(0, Math.log10(Math.max(10, power)) - 1) * 14) / 100); // scales with total power!
   const awakeBonus = Math.min(0.30, (entry.awake || 0) * 0.02); // up to +30%
   const elementMatch = Boolean(b.preferredElement && c.element === b.preferredElement);
   const elBonus = elementMatch ? 0.25 : 0; // +25% Elemental Synergy!
-  const prodBonus = rarityBonus + awakeBonus + elBonus; // up to +103%
-  const effectBonus = prodBonus * 0.35; // amplifies passive account bonus up to +36%
-  return { prodBonus, effectBonus, elementMatch, totalPct: Math.round(prodBonus * 100) };
+  const prodBonus = rarityBonus + levelBonus + powerBonus + awakeBonus + elBonus;
+  const effectBonus = prodBonus * 0.45; // amplifies passive global buffs strongly
+  return { prodBonus, effectBonus, elementMatch, totalPct: Math.round(prodBonus * 100), guardianPower: power };
 }
 
 export function getBuildingGuardianBonus(state, buildingOrId) {
   const b = typeof buildingOrId === 'string' ? BUILDINGS.find(x => x.id === buildingOrId) : buildingOrId;
-  if (!b) return { charId: null, prodBonus: 0, effectBonus: 0, elementMatch: false, totalPct: 0 };
+  if (!b) return { charId: null, prodBonus: 0, effectBonus: 0, elementMatch: false, totalPct: 0, guardianPower: 0 };
   const charId = state.buildingHeroes?.[b.id] || null;
   if (!charId || !state.owned?.[charId]) {
-    return { charId: null, prodBonus: 0, effectBonus: 0, elementMatch: false, totalPct: 0 };
+    return { charId: null, prodBonus: 0, effectBonus: 0, elementMatch: false, totalPct: 0, guardianPower: 0 };
   }
   return { charId, ...getHeroGuardianPowerForBuilding(state, charId, b) };
+}
+
+export function getBuildingDefenseStatus(state, buildingOrId) {
+  const b = typeof buildingOrId === 'string' ? BUILDINGS.find(x => x.id === buildingOrId) : buildingOrId;
+  if (!b) return { level: 0, reqPower: 0, guardianPower: 0, guardianId: null, isProtected: true, needsDefense: false, deficit: 0 };
+  const level = Math.max(0, Number(state.buildings?.[b.id]) || 0);
+  const reqPower = getBuildingDefenseReq(level);
+  const g = getBuildingGuardianBonus(state, b);
+  const guardianPower = g.guardianPower || 0;
+  const needsDefense = level >= 2;
+  const isProtected = !needsDefense || guardianPower >= reqPower;
+  return {
+    level,
+    reqPower,
+    guardianPower,
+    guardianId: g.charId,
+    isProtected,
+    needsDefense,
+    deficit: Math.max(0, reqPower - guardianPower),
+  };
+}
+
+export function getNextRaidCountdownMs(state) {
+  const last = Number(state?.lastRaidCheckAt) || Date.now();
+  return Math.max(0, (last + RAID_INTERVAL_MS) - Date.now());
+}
+
+export function checkCitadelRaid(state) {
+  const unlocked = (state.level || 1) >= BUILDINGS_UNLOCK_LEVEL || (state.prestigeResets || 0) > 0;
+  if (!unlocked) return null;
+  const now = Date.now();
+  if (!state.lastRaidCheckAt || typeof state.lastRaidCheckAt !== 'number') {
+    state.lastRaidCheckAt = now;
+    saveState(state, true);
+    return null;
+  }
+  if (now - state.lastRaidCheckAt < RAID_INTERVAL_MS) return null;
+
+  const eligible = BUILDINGS.filter(b => (state.buildings?.[b.id] || 0) >= 2);
+  state.lastRaidCheckAt = now;
+  if (eligible.length === 0) {
+    saveState(state, true);
+    return null;
+  }
+
+  const vulnerable = eligible.filter(b => !getBuildingDefenseStatus(state, b).isProtected);
+  // 70% bias toward vulnerable buildings when any are unprotected
+  const pool = (vulnerable.length > 0 && Math.random() < 0.70) ? vulnerable : eligible;
+  const target = pool[Math.floor(Math.random() * pool.length)];
+  const status = getBuildingDefenseStatus(state, target);
+  const lv = status.level;
+  const guardianName = status.guardianId ? (CHAR_MAP[status.guardianId]?.name || 'Guardião') : null;
+
+  if (status.isProtected) {
+    const gems = 40 + lv * 10;
+    const gold = 2500 * lv;
+    state.gems = (state.gems || 0) + gems;
+    state.gold = (state.gold || 0) + gold;
+    state.lastRaidReport = {
+      type: 'defended',
+      buildingId: target.id,
+      buildingName: target.name,
+      level: lv,
+      guardianName: guardianName || 'Guardião',
+      guardianPower: status.guardianPower,
+      reqPower: status.reqPower,
+      gems,
+      gold,
+      at: now,
+      seen: false,
+    };
+  } else {
+    // Bank pending passive income first, then raiders loot 35% of uncollected stash & downgrade building by 1 level
+    const pending = getPendingBuildingIncome(state);
+    const lostGold = Math.floor(pending.rawGold * 0.35);
+    const lostGems = Math.floor(pending.rawGems * 0.35);
+    state.bankedBuildingGold = Math.max(0, pending.rawGold - lostGold);
+    state.bankedBuildingGems = Math.max(0, pending.rawGems - lostGems);
+    state.lastBuildingCollect = now;
+    const newLevel = Math.max(1, lv - 1);
+    state.buildings[target.id] = newLevel;
+    const bonusMaxEn = getCitadelBonuses(state).bonusMaxEnergy;
+    state.maxEnergy = Math.min(MAX_ENERGY_CAP + bonusMaxEn, Math.max(30, 30 + ((state.level || 1) - 1) * 3) + bonusMaxEn);
+    state.lastRaidReport = {
+      type: 'raided',
+      buildingId: target.id,
+      buildingName: target.name,
+      oldLevel: lv,
+      newLevel,
+      guardianName,
+      guardianPower: status.guardianPower,
+      reqPower: status.reqPower,
+      lostGold,
+      lostGems,
+      at: now,
+      seen: false,
+    };
+  }
+
+  saveState(state);
+  return state.lastRaidReport;
+}
+
+export function dismissCitadelRaidReport(state) {
+  if (state?.lastRaidReport) {
+    state.lastRaidReport.seen = true;
+    saveState(state);
+  }
 }
 
 export function getCitadelBonuses(state) {
@@ -968,6 +1207,18 @@ export function assignBuildingGuardian(state, buildingId, charId) {
   if (!b) return { ok: false, reason: 'Prédio inválido.' };
   if (charId && !state.owned?.[charId]) return { ok: false, reason: 'Personagem não encontrado.' };
 
+  let removedFromTeam = false;
+  if (charId && (state.team || []).includes(charId)) {
+    if (state.team.length <= 1) {
+      return { ok: false, reason: 'Seu time precisa ter pelo menos 1 herói livre para batalhar!' };
+    }
+    state.team = state.team.filter(id => id !== charId);
+    if (state.featuredId === charId && state.team[0]) {
+      state.featuredId = state.team[0];
+    }
+    removedFromTeam = true;
+  }
+
   // Bank passive income before changing guardian multiplier
   const pending = getPendingBuildingIncome(state);
   state.bankedBuildingGold = pending.rawGold;
@@ -987,7 +1238,7 @@ export function assignBuildingGuardian(state, buildingId, charId) {
   const bonusMaxEn = getCitadelBonuses(state).bonusMaxEnergy;
   state.maxEnergy = Math.min(MAX_ENERGY_CAP + bonusMaxEn, Math.max(30, 30 + ((state.level || 1) - 1) * 3) + bonusMaxEn);
   saveState(state);
-  return { ok: true, buildingId, charId: charId || null };
+  return { ok: true, buildingId, charId: charId || null, removedFromTeam };
 }
 
 // Guild Expeditions (1h, 4h, 8h timed missions with guaranteed card drops)
@@ -1206,6 +1457,8 @@ export function performPrestigeReset(state) {
   state.gold = 1500;
   state.clearedStages = [];
   state.maxUnlockedStage = 1;
+  state.difficultyCleared = { hard: [], nightmare: [], abyssal: [] };
+  state.difficultyMaxUnlocked = { hard: 1, nightmare: 1, abyssal: 1 };
   for (const entry of Object.values(state.owned || {})) {
     entry.level = 1;
   }
